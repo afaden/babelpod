@@ -107,6 +107,15 @@ describe('deriveUnitId', () => {
 });
 
 describe('resolveUnitId', () => {
+  test('reports where the id came from', () => {
+    expect(resolveUnitId({ persistedUnitId: null, cpuInfoText: piZero2WCpuInfo }).source).toBe('serial');
+    expect(resolveUnitId({ persistedUnitId: hashedSerial, cpuInfoText: '' }).source).toBe('persisted');
+    const fallback = resolveUnitId({ persistedUnitId: null, cpuInfoText: '' });
+    expect(fallback.source).toBe('random');
+    expect(fallback.unitId).toMatch(/^[0-9a-f]{16}$/);
+    expect(resolveUnitId({ persistedUnitId: null, cpuInfoText: 'Serial\t\t: 0000000000000000\n' }).source).toBe('random');
+  });
+
   const hashedSerial = deriveUnitId('10000000a1b2c3d4');
 
   test('hashes the Pi serial and asks to persist it on first run', () => {
@@ -142,7 +151,7 @@ describe('unit id validation', () => {
   test.each([['corrupt', 'not-a-unit-id'], ['short', 'abc123'], ['uppercase', 'ABCDEF0123456789'], ['numeric', 1234567890123456], ['object', {}]])(
     'a %s stored id is rejected and re-derived', (label, stored) => {
       const result = resolveUnitId({ persistedUnitId: stored, cpuInfoText: piZero2WCpuInfo });
-      expect(result).toEqual({ unitId: hashedSerial, shouldPersist: true, rejectedPersisted: true });
+      expect(result).toEqual({ unitId: hashedSerial, source: 'serial', shouldPersist: true, rejectedPersisted: true });
     });
 
   test('a rejected stored id without a serial becomes a new random id', () => {

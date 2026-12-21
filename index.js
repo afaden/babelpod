@@ -296,8 +296,9 @@ try {
 }
 // The id is an identifier, not a secret: it is broadcast on the LAN, so nothing may authenticate with it.
 // A cloned SD card keeps the old id; that is accepted.
-const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+const { unitId, source: unitIdSource, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
 if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
+if (unitIdSource === 'random') console.warn(`No usable CPU serial in /proc/cpuinfo; using a random unit id, ${unitId}, kept in the config from now on`);
 if (shouldPersistUnitId) persistConfigKeys({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
