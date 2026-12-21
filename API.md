@@ -138,6 +138,15 @@ Error message from the server.
 { "message": "Failed to switch input: Device or resource busy" }
 ```
 
+**AirPlay refusals.** When an AirPlay receiver will not accept the session, the server emits one `serverError` naming the speaker and then deselects it. No new events: clients see the `serverError` followed by an `output` broadcast without that speaker's id (for a stereo pair, the pair's id), plus the usual `volume` update. The speaker is remembered as failed: autoconnect and the default outputs skip it (no repeat message per record) until a client selects it again with `setOutput` or its TXT record changes. Speaker names are stripped of control characters and capped at 64 characters. `<Speaker>` is the output name without the "- AirPlay" suffix. Messages:
+
+- Needs a code or password (`need_password`, or `auth_required` after a 401/403/470): `"<Speaker> needs a code or password to accept AirPlay from AirSpin. In the Home app, set Speakers & TV Access to 'Everyone' or 'Anyone on the Same Network', or remove the password."`
+- Pairing rejected (`pair_failed`, cause unknown): `"<Speaker> didn't accept AirSpin's pairing. Check Speakers & TV Access in the Home app."`
+- Any other refusal during setup (`refused`, with the response code): `"<Speaker> refused the connection (code 500)."`
+- Receivers advertising `acl=1` in their TXT record, for any of the pairing failures above: `"<Speaker> is set to 'Only People Sharing This Home', which AirSpin can't join. In the Home app, set Speakers & TV Access to 'Everyone' or 'Anyone on the Same Network'."`
+
+`auth_required` and `refused` come from node_airtunes2 and arrive only with the next fork release; until then only `need_password` and `pair_failed` occur.
+
 ## Client to Server Events
 
 All commands require session ownership. If a non-owner sends a command, it is silently ignored. Use `takeover` to claim ownership.

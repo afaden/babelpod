@@ -22,6 +22,7 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
+const { createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
@@ -255,7 +256,32 @@ function settlePendingAirplayHosts() {
   availableAirplayOutputs = settled;
   updateAllOutputs();
 }
-airtunes.on('device', (deviceKey, status) => {
+const failedAirplayOutputs = createFailedOutputs();
+
+// Take an output that refused us out of the selection (stopping its receivers,
+// the whole pair for stereo) and tell clients.
+function deselectRefusingOutput(output) {
+  if (selectedOutputs.includes(output.uiId)) {
+    syncOutputs(selectedOutputs.filter(id => id !== output.uiId));
+    io.emit('output', { ids: selectedOutputs });
+    volume = computeGroupVolume();
+    io.emit('volume', { value: volume });
+  }
+  const deviceKeys = output.devices.map(({ host, port }) => `${host}:${port}`);
+  activeAirPlayDevices = activeAirPlayDevices.filter(key => !deviceKeys.includes(key));
+}
+
+const handleAirplayFailure = createAirplayFailureHandler({
+  getUnifiedOutputs: () => unifiedOutputs,
+  isDeviceActive: deviceKey => activeAirPlayDevices.includes(deviceKey),
+  deselect: deselectRefusingOutput,
+  announce: message => io.emit('serverError', { message }),
+  warn: message => log.warn(message),
+  failedOutputs: failedAirplayOutputs,
+});
+
+airtunes.on('device', (deviceKey, status, detail) => {
+  if (handleAirplayFailure(deviceKey, status, detail)) return;
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
   // same turn. One still listed after that dropped on its own.
@@ -263,7 +289,7 @@ airtunes.on('device', (deviceKey, status) => {
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
     settlePendingAirplayHosts();
-    const name = outputNameForDevice(unifiedOutputs, deviceKey);
+    const name = sanitizeSpeakerName(outputNameForDevice(unifiedOutputs, deviceKey));
     log.warn(`AirPlay receiver dropped: ${name} (${deviceKey})`);
     io.emit('serverError', { message: `${name} disconnected. Deselect and reselect it to reconnect.` });
   });
@@ -375,10 +401,13 @@ function activateDefaultOutputs() {
   }
 
   volume = config.defaultVolume || 50;
-  const validOutputIds = config.defaultOutputIds.filter(outputId =>
-    unifiedOutputs.some(output => output.uiId === outputId)
-  );
-  if (validOutputIds.length > 0) {
+  // A speaker that refused us was reported once; leave it out until the user
+  // selects it again or its settings change, rather than failing on every record
+  const { available: availableOutputIds, usable: validOutputIds } =
+    selectDefaultOutputs(config.defaultOutputIds, unifiedOutputs, failedAirplayOutputs);
+  if (validOutputIds.length === 0 && availableOutputIds.length > 0) {
+    console.log("Autoconnect: skipping default outputs that refused the connection:", availableOutputIds);
+  } else if (validOutputIds.length > 0) {
     syncOutputs(validOutputIds);
     io.emit('output', { ids: validOutputIds });
     // Fresh autoconnect brings each speaker up at its configured default level
@@ -1441,6 +1470,8 @@ io.on('connection', socket => {
 
     if (socket.id !== sessionOwner) return;
     try {
+      // Choosing a speaker again is a fresh attempt
+      outs.forEach(id => failedAirplayOutputs.clear(id));
       syncOutputs(outs);
       io.emit('output', { ids: outs });
       // Selection changed the group membership — refresh the master (group average)
