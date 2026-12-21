@@ -20,7 +20,8 @@ function findFreePort() {
   });
 }
 
-async function loadedConfigFor(fileContents) {
+// `afterState(socket)` may act on the running server (and wait) before it is stopped
+async function loadedConfigFor(fileContents, afterState) {
   const PORT = await findFreePort();
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-config-test-'));
   if (fileContents !== null) {
@@ -42,7 +43,8 @@ async function loadedConfigFor(fileContents) {
     serverProcess.stdout.on('data', data => {
       if (!data.toString().includes('Babelpod listening')) return;
       const socket = ioClient(`http://localhost:${PORT}`, { forceNew: true, transports: ['websocket'] });
-      socket.on('state', state => {
+      socket.on('state', async state => {
+        await afterState?.(socket, state);
         socket.disconnect();
         finish(null, state.config);
       });
@@ -51,6 +53,8 @@ async function loadedConfigFor(fileContents) {
     serverProcess.on('error', finish);
   });
 }
+
+jest.setTimeout(30000); // each test starts a real server
 
 describe('config loading validation', () => {
   test('idle limit is off by default with an empty config file', async () => {
@@ -165,5 +169,44 @@ describe('config loading validation', () => {
     expect(config.autoOffSilenceMinutes).toBe(999);
     expect(config.autoOffNoiseFloorDb).toBe(-70);
     expect(config.displayName).toBe('n'.repeat(64));
+  });
+
+  describe('saves that are not a settings save', () => {
+    const pause = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds));
+    const moveInputGain = async (socket, state) => {
+      if (state.sessionOwner !== socket.id) socket.emit('takeover');
+      await pause(100);
+      socket.emit('setInputGain', { db: 6 });
+      await pause(1200); // the gain save is debounced
+    };
+
+    test('moving the input gain writes only inputGainDb: unknown keys and out-of-rule values stay', async () => {
+      const fileContents = {
+        unitId: '0123456789abcdef', displayName: 'Kept', unknownKey: { nested: true },
+        autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55, defaultVolume: 'loud'
+      };
+      const config = await loadedConfigFor(fileContents, moveInputGain);
+      expect(JSON.parse(config.fileAfterStart)).toEqual({ ...fileContents, inputGainDb: 6 });
+    }, 30000);
+
+    test('with no config file, a gain save writes only its own key (and the unit id)', async () => {
+      const config = await loadedConfigFor(null, moveInputGain);
+      const stored = JSON.parse(config.fileAfterStart);
+      expect(stored.inputGainDb).toBe(6);
+      expect(Object.keys(stored)).not.toContain('autoOffNoiseFloorDb');
+      expect(Object.keys(stored)).not.toContain('defaultVolume');
+    }, 30000);
+
+    test('a settings save still writes the whole config', async () => {
+      const config = await loadedConfigFor({ unitId: '0123456789abcdef' }, async (socket, state) => {
+        if (state.sessionOwner !== socket.id) socket.emit('takeover');
+        await pause(100);
+        socket.emit('setConfig', { defaultVolume: 61 });
+        await pause(500);
+      });
+      const stored = JSON.parse(config.fileAfterStart);
+      expect(stored.defaultVolume).toBe(61);
+      expect(stored.autoOffNoiseFloorDb).toBe(-62);
+    }, 30000);
   });
 });

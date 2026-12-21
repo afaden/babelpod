@@ -178,6 +178,7 @@ function saveConfig(partial) {
     writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2), console);
     // Only adopt the new values once they are on disk
     config = updatedConfig;
+    configFileContents = updatedConfig;
     saved = true;
     logRedacted(log, "Config saved:", config);
   } catch (error) {
@@ -223,16 +224,23 @@ const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
 });
 
-// Writes only these keys into the config file as the user left it, so values
-// that were rejected on load stay in the file until a client saves settings.
-function persistStartupKeys(additions) {
+// Writes only these keys into the config file as it was loaded, so values that
+// were rejected or normalised on load, and unknown keys, stay as the user wrote
+// them. Only a settings save (saveConfig) rewrites the whole file. Returns
+// whether the keys are on disk.
+function persistConfigKeys(additions) {
+  let saved = false;
   try {
-    writeFileAtomically(CONFIG_PATH, JSON.stringify({ ...configFileContents, ...additions }, null, 2), console);
-    configFileContents = { ...configFileContents, ...additions };
+    const fileContents = { ...configFileContents, ...additions };
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(fileContents, null, 2), console);
+    configFileContents = fileContents;
     config = { ...config, ...additions };
+    saved = true;
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
+  io.emit('config', publicConfig());
+  return saved;
 }
 
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
@@ -246,11 +254,11 @@ try {
 // A cloned SD card keeps the old id; that is accepted.
 const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
 if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
-if (shouldPersistUnitId) persistStartupKeys({ unitId });
+if (shouldPersistUnitId) persistConfigKeys({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
   const defaultName = defaultDisplayName(hostname(), unitId);
-  if (defaultName !== config.displayName) persistStartupKeys({ displayName: defaultName });
+  if (defaultName !== config.displayName) persistConfigKeys({ displayName: defaultName });
 }
 
 // =======================
@@ -803,7 +811,7 @@ async function commissionTurntablePlug(pairingCode) {
     await commissionPlugAndSave(plugSetupState, {
       createController: createPlugController,
       pairingCode,
-      saveFlag: () => saveConfig({ turntablePlugEnabled: true })
+      saveFlag: () => persistConfigKeys({ turntablePlugEnabled: true })
     });
   } finally {
     plugController = plugSetupState.controller;
@@ -870,7 +878,7 @@ inputGainStage.pipe(duplicator);
 
 // A slider drag sends many setInputGain events: apply and broadcast each one,
 // but write the config file only once the value has settled.
-const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+const inputGainSave = createDebouncedSave((inputGainDb) => persistConfigKeys({ inputGainDb }), 500);
 
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {
