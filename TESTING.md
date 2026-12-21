@@ -162,13 +162,13 @@ Stop the service before editing either file. On shutdown the server writes any p
 
 ## Automated Testing
 
-Currently, automated tests are not implemented due to the hardware-dependent nature of the application (requires ALSA devices and AirPlay receivers).
+These run in CI on every pull request (`.github/workflows/`):
 
-Future automated tests could include:
-1. Unit tests for device parsing functions
-2. Unit tests for unified output building
-3. Mock-based tests for socket.io event handlers
-4. Integration tests with mock audio devices
+- **`npm test`** (Jest, `ci.yml`): unit tests for every module in `lib/`, API tests that start the real server and drive every Socket.IO event and HTTP route (`tests/api.test.js`, `auth.test.js`, `pairing.test.js`, `clients.test.js` and others), and web UI tests that load `index.html` (`ui.test.js`, `uiPairing.test.js`). The same job runs `node -c index.js`, ESLint and the stale-lockfile check.
+- **Streaming test** (`streaming.yml`): streams a stereo tone from the real server to a shairport-sync container and checks level, frequency, per-channel purity and gaps for AirPlay 1; AirPlay 2 is handshake-only. See `tests/streaming/run.js`.
+- **Firmware image** (`image.yml`, only for changes under `image/`): builds the image, smoke-tests it, checks the hardened unit with `image/check-unit-security.sh`, and boots it under QEMU (`image/boot-test/`) before the artifact is uploaded.
+
+Not covered by CI: real ALSA hardware, real AirPlay 2 receivers (HomePods, Apple TVs), the Matter plug, and a boot on a real Pi. Use the manual checklists above for those.
 
 ## Performance Testing
 
