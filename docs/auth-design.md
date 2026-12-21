@@ -60,6 +60,7 @@ The label alone doesn't prove someone is at the box. The password survives facto
 - Until the GPIO button exists, `SIGUSR2` to the server (`systemctl kill -s USR2 babelpod`) opens the pairing window; the button will call the same code.
 - Firmware images stay `authMode` `off` until both the button and the provisioning API's token exist, since without them a `required` box has no way to pair its first client.
 - With `authMode` `off`, `POST /api/pair` is open with no window, so clients can pair before auth is turned on; the rate limit (5 a minute, global, not per address) and the 32-client cap still apply.
+- A client pairs first (`POST /api/pair`), then a paired session owner turns auth on with `setConfig`. A Socket.IO event can't set an `HttpOnly` cookie, so turning auth on can't pair the web UI in the same step. In `off` mode a handshake with a valid token is identified (never refused), the store is checked again when the `setConfig` arrives so a revoked client can't use it, and turning auth on disconnects every unpaired connection. Accepted risk: in `off` mode any LAN device can pair and then, as session owner, turn auth on; DIY installs have a shell to recover (`API.md` § "Recovering from a lockout").
 
 **After launch: approve from an already-paired client.** The new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach. Launch ships with the button only. (Decided.)
 
@@ -72,7 +73,7 @@ A config setting `authMode`:
 | `off` | Today's behavior plus the Origin and Host checks | Existing installs and `node index.js` during development |
 | `required` | Token required for every connection | Firmware images (set at image build) |
 
-- New firmware images start in `required`. Existing BabelPod installs keep `off` until the owner turns it on in settings. Turning it on first pairs the client that's turning it on, so nobody locks themselves out.
+- New firmware images start in `required`. Existing BabelPod installs keep `off` until the owner turns it on in settings. Only a paired client can turn it on (see the refinement below), so nobody locks themselves out.
 - **Capability by presence**, as with the rest of the API: the mDNS TXT record gains `auth=required` or `auth=off`, so the iOS app knows to pair before connecting. Older iOS app versions without pairing can't connect to a `required` box; that's acceptable because the shipping app will have pairing from its first release.
 - The unauthenticated surface in `required` mode is: `GET /` (the web UI shell, with no state in it), `POST /api/pair`, and the provisioning API while in SoftAP mode. Nothing else.
 

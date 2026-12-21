@@ -293,6 +293,8 @@ The rule text for each key (`SETTING_RULE_TEXT` in `lib/configSettings.js`), in 
 | `autoOffIdleEnabled` | Idle limit must be on or off |
 | `autoOffIdleMinutes` | Idle minutes must be a whole number from 15 to 240 |
 | `allowedHosts` | Allowed hosts must be a list of at most 32 valid host names |
+| `authMode` | Auth mode must be off or required |
+| `authMode`, from a sender that is not a paired client | Pair this device before changing authentication |
 
 A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `config`, no change.
 
@@ -312,6 +314,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 | `autoOffNoiseFloorDb` | number, −90 to −30 dBFS |
 | `autoOffIdleEnabled` | boolean |
 | `autoOffIdleMinutes` | integer, 15–240 |
+| `authMode` | exactly `"off"` or `"required"`; only from a paired client (see below) |
 
 **Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load a broken pair is kept as stored and warned about (see below).
 
@@ -337,7 +340,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
-`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version. Then a client first pairs ([`POST /api/pair`](#pairing-post-apipair)), and only a paired client that is the session owner can turn auth on. A tokenless connection can never turn it on. Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
+`authMode` (v1.1) is accepted only from a session owner whose connection is a paired client: it presented a valid token at its handshake ([`auth.token` or the cookie](#authentication-v11), in either mode), and that client has not been revoked since (checked again when the `setConfig` arrives). From anyone else it is rejected with `Pair this device before changing authentication`, using the rejection feedback above; other keys in the same payload still save. A client therefore pairs first ([`POST /api/pair`](#pairing-post-apipair), open with no window while `authMode` is `off`), reconnects with its token, and then turns auth on. A tokenless connection can never change it either way. When `authMode` changes to `"required"`, the server saves, broadcasts `config` and `status` as usual, then disconnects every connection that is not a paired client; those clients get `connect_error` `unauthorized` when they reconnect, and the owner's connection stays up. Changing it to `"off"` does nothing else. See [Recovering from a lockout](#recovering-from-a-lockout).
 
 ### `setAutoconnect`
 
@@ -384,12 +387,21 @@ A missing `Origin` is allowed (native apps don't send one). Behind a reverse pro
 
 Design: `docs/auth-design.md`. `authMode` in `babelpod.config.json` (`"off"` or `"required"`, default `"off"`) is included in `config` and `state.config`, so clients can see it; it is not secret.
 
-- **`off`** (default): no token is needed; behaviour is unchanged. Clients that send a token are accepted as before (it is ignored).
+- **`off`** (default): no token is needed and no connection is refused. A connection that sends a valid token (the same `auth.token` or cookie rules, and 128-character cap, as below) is identified as that paired client, which is what lets it change `authMode` with [`setConfig`](#setconfig); an invalid or missing token just connects without one.
 - **`required`**: every Socket.IO connection needs a paired client's token, checked after the [Origin and Host checks](#request-origin-checks-v11). The client sends it in the handshake auth payload, `io(url, { auth: { token } })` (Swift: `connect(withPayload: ["token": token])`), or the web UI's browser sends it as the cookie `babelpod_token`. When `auth.token` is present it is used on its own, even if invalid; the cookie is read only when there is no `auth.token`. A missing, unknown or revoked token, a non-string, an empty string, or one longer than **128 characters** (refused before it is hashed) gets `connect_error` with message `unauthorized` and no `state`. A cookie does not bypass the Origin check: a cross-origin handshake carrying a valid cookie is still refused by it. The server never logs a token; it logs the paired client's id and label.
 
 **Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). Also [`POST /api/pair`](#pairing-post-apipair). There are no other HTTP routes; state and control are only on the Socket.IO connection.
 
 **Paired clients** are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
+
+### Recovering from a lockout
+
+If no paired client can connect to an existing install (for example the only paired phone was lost), with a shell on the server either:
+
+- set `"authMode": "off"` in `babelpod.config.json` (in `BABELPOD_DATA_DIR`, or the app directory when that is unset), or delete `clients.json` from the same directory (with no paired clients, a `required` box can only pair through the window below), then `sudo systemctl restart babelpod`; or
+- open the pairing window with `sudo systemctl kill -s USR2 babelpod` and pair again within 2 minutes.
+
+**Accepted risk:** in `off` mode pairing is open, so any device on the LAN can pair and then, if it is the session owner, turn auth on and lock out every unpaired client. Anyone could already take control in `off` mode, and DIY installs have a shell to recover with the steps above. Firmware images stay `off` until the box's button and provisioning exist.
 
 ### Pairing: `POST /api/pair`
 
@@ -414,6 +426,7 @@ Every response carries `Cache-Control: no-store`. A `200` also sets the cookie `
 - **`authMode` `required`:** a token is issued only while the **pairing window** is open: 2 minutes from when it is opened; opening it again restarts the 2 minutes. The first successful pairing closes it (one token per opening). The box's button will open it; until that exists, sending the server `SIGUSR2` does (`sudo systemctl kill -s USR2 babelpod`), logged as `Pairing window open for 2 minutes`. The window's state is not sent to clients yet.
 - **Waiting for the button (clients):** a client that gets `403` in `required` mode shows "Press the button on your AirSpin" and repeats the same `POST /api/pair` about every 2 seconds while it keeps getting `403`, stopping after 2 minutes. The web UI and the iOS app both follow this rule.
 - **Accepted risk:** the window is first-come on the LAN. Anyone on the network who sends `POST /api/pair` during those 2 minutes gets the token, not necessarily the person who opened it. The new client appears in the paired-client list with its label and creation time, so the owner can spot it and revoke it.
+- **Reconnect after pairing:** a Socket.IO connection opened before pairing stays unpaired; pairing does not upgrade it. After a `200`, the client must reconnect (native apps with `auth.token`; the web UI with a new handshake, so the cookie is sent) before `setConfig` `authMode` is accepted from it, and before it would survive auth being turned on. Without the reconnect it gets `Pair this device before changing authentication; not saved.`, and it is disconnected when anyone turns auth on.
 - The server logs the label and id of each paired client, never the token.
 
 ## Autoconnect

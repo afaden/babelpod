@@ -30,7 +30,7 @@ const { resolveDefaultInputId, readPcmDevices, applyAirplayAnnouncement, applyAi
 const {
   SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
-const { validConfigSettings, rejectedSettingsMessage, VALIDATED_CONFIG_KEYS, configFromFile } = require('./lib/configSettings');
+const { validConfigSettings, rejectedSettingsMessage, VALIDATED_CONFIG_KEYS, configFromFile, AUTH_MODES } = require('./lib/configSettings');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
@@ -39,7 +39,7 @@ const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 const { createClientTokenStore } = require('./lib/clientTokens');
-const { clientForHandshake } = require('./lib/clientAuthentication');
+const { checkHandshake, isPairedClient } = require('./lib/clientAuthentication');
 const { createPairingWindow } = require('./lib/pairingWindow');
 const { createPairingRouter } = require('./lib/pairingRoute');
 
@@ -252,15 +252,16 @@ const io = new Server(server, {
 
 // Runs after the Origin and Host checks above. In 'required' mode a connection
 // needs a paired client's token (handshake auth.token or the babelpod_token
-// cookie); otherwise the client gets connect_error 'unauthorized'.
+// cookie); otherwise the client gets connect_error 'unauthorized'. In 'off'
+// mode every connection is let in, and a valid token identifies its client.
 const logUnauthorizedConnection = createRateLimitedLogger((reason) => log.warn(`Refused connection: ${reason}`));
 io.use((socket, next) => {
-  if (config.authMode !== 'required') return next();
-  const client = clientForHandshake(socket.handshake, clientTokenStore);
-  if (!client) {
+  const { client, refused } = checkHandshake(socket.handshake, clientTokenStore, config.authMode);
+  if (refused) {
     logUnauthorizedConnection('unauthorized', 'missing or unknown client token');
     return next(new Error('unauthorized'));
   }
+  if (!client) return next();
   socket.data.clientId = client.id;
   log.info(`Socket ${socket.id} authenticated as paired client "${client.label}" (${client.id})`);
   next();
@@ -1552,6 +1553,15 @@ function rebootHost() {
 
 let sessionOwner = null;
 
+// After auth is turned on, every connection that is not a paired client is
+// dropped; reconnecting then gets connect_error 'unauthorized'.
+function disconnectUnpairedSockets() {
+  const unpairedSockets = [...io.sockets.sockets.values()]
+    .filter((connectedSocket) => !isPairedClient(connectedSocket.data.clientId, clientTokenStore));
+  unpairedSockets.forEach((connectedSocket) => connectedSocket.disconnect(true));
+  log.info(`Authentication turned on; disconnected ${unpairedSockets.length} unpaired connection(s)`);
+}
+
 io.on('connection', socket => {
   log.info(`Client connected: ${socket.id} (${io.sockets.sockets.size} total)`);
 
@@ -1698,6 +1708,7 @@ io.on('connection', socket => {
 
     logRedacted(log, "Updating config:", data);
     const oldDisplayName = config.displayName;
+    const oldAuthMode = config.authMode;
 
     // Only allow known fields
     const allowedFields = [
@@ -1736,6 +1747,18 @@ io.on('connection', socket => {
       }
     }
 
+    // Only a paired client, still paired now (not just at its handshake), may
+    // change authMode: a tokenless connection must never lock the owner out.
+    if ('authMode' in data) {
+      if (!isPairedClient(socket.data.clientId, clientTokenStore)) {
+        rejectedKeys.push('authModeNeedsPairing');
+      } else if (!AUTH_MODES.includes(data.authMode)) {
+        rejectedKeys.push('authMode');
+      } else {
+        filtered.authMode = data.authMode;
+      }
+    }
+
     const rejectionMessage = rejectedSettingsMessage(rejectedKeys);
     if (rejectionMessage) socket.emit('serverError', { message: rejectionMessage });
     if (rejectionMessage && Object.keys(filtered).length === 0) {
@@ -1755,6 +1778,10 @@ io.on('connection', socket => {
     }
 
     io.emit('status', { message: 'Settings saved' });
+
+    if (config.authMode === 'required' && oldAuthMode !== 'required') {
+      disconnectUnpairedSockets();
+    }
   });
 
   socket.on('rebootHost', () => {

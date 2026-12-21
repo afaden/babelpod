@@ -181,6 +181,8 @@ The server refuses requests whose `Host` header isn't an IP address, `localhost`
 
 Behind a reverse proxy, the proxy must pass the original `Host` header through (for nginx, `proxy_set_header Host $host;`), or the proxy's own name must be added to `allowedHosts`. The `Origin` check compares the browser's `Origin` to the `Host` the server sees, so a proxy that rewrites `Host` to something else makes every browser WebSocket connection fail.
 
+Authentication (`authMode` in `babelpod.config.json`, default `"off"`) is described in [API.md § Authentication](API.md#authentication-v11). A paired session owner can turn it on from a client. If you're locked out of an existing install, either set `"authMode": "off"` in `babelpod.config.json` (in `BABELPOD_DATA_DIR`, or the app directory) or delete `clients.json` from the same directory, then `sudo systemctl restart babelpod`; or open the pairing window with `sudo systemctl kill -s USR2 babelpod` and pair again within 2 minutes. While auth is off, any device on your network can pair and, if it is the session owner, turn auth on; that's an accepted risk, since you can always recover this way from a shell.
+
 ### Backlog & Roadmap
 
 See [BACKLOG.md](BACKLOG.md) for planned features and improvements, and [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for the prioritized codebase-health roadmap.
