@@ -5,5 +5,10 @@ coverage
 .nyc_output
 *.log
 babelpod.config.json
+clients.json
+*.corrupt
+# Atomic-write temporary files (lib/atomicWrite.js)
+.babelpod.config.json.*.tmp
+.clients.json.*.tmp
 .matter-storage
 image/work/

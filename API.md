@@ -410,7 +410,7 @@ BabelPod stores instance configuration in `babelpod.config.json` alongside the s
 
 ## Request origin checks (v1.1)
 
-Every HTTP request and Socket.IO handshake (polling and websocket) is checked, and refused with `403` (Socket.IO: `connect_error`) when:
+Every HTTP request and every Socket.IO request (the handshake and each later long-polling request and websocket upgrade, which carry a session id) is checked, and refused with `403` (Socket.IO: `connect_error`) when:
 
 - the `Host` header is not an IPv4/IPv6 literal, `localhost`, any name ending in `.local` (case-insensitive, with or without port), the box's bare `<hostname>`, or an entry in config `allowedHosts` (default `[]`). A DNS-rebinding attacker's Host is their own domain, never `.local`, so this stops DNS rebinding. The `403` body is a plain-text message listing the accepted kinds of Host; it never echoes the request's Host.
 - an `Origin` header is present and is not `http(s)://` plus the same host and port as `Host` (including `null`). This stops cross-site WebSocket hijacking.
@@ -428,7 +428,7 @@ Design: `docs/auth-design.md`. `authMode` in `babelpod.config.json` (`"off"` or 
 
 **Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). Also [`POST /api/pair`](#pairing-post-apipair). There are no other HTTP routes; state and control are only on the Socket.IO connection.
 
-**Paired clients** are listed to every connection in [`clients`](#clients-v11) and removed with [`revokeClient`](#revokeclient-v11). They are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
+**Paired clients** are listed to every connection in [`clients`](#clients-v11) and removed with [`revokeClient`](#revokeclient-v11). They are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup, as for the config, whether the data directory is `BABELPOD_DATA_DIR` or the app directory; only those exact names (and `.babelpod.config.json.<pid>.tmp`) are touched. An install that sets `BABELPOD_DATA_DIR` later has its `clients.json` copied there from the app directory, with the config and Matter storage.
 
 ### Recovering from a lockout
 
@@ -438,6 +438,8 @@ If no paired client can connect to an existing install (for example the only pai
 - open the pairing window with `sudo systemctl kill --kill-whom=main -s USR2 babelpod` and pair again within 2 minutes.
 
 **A corrupt config does not turn auth off.** If `babelpod.config.json` cannot be parsed or is not a JSON object, it is moved to `babelpod.config.json.corrupt` and defaults are used, but when the unit has paired clients (`clients.json` lists at least one, had entries dropped as malformed when it loaded, or was itself unusable and moved to `clients.json.corrupt`) `authMode` loads as `"required"`, is written to the new config file, and a warning points here; only a missing `clients.json` or one with an empty client list leaves it `"off"`. Recover with the first step above.
+
+**Review `allowedHosts` when turning auth on:** entries added to [`allowedHosts`](#setconfig) while auth was `off` (when any session owner could add one) stay in the config after `authMode` becomes `required` and are not re-checked. Look over the list and remove any you did not add.
 
 **Accepted risk:** in `off` mode pairing is open, so any device on the LAN can pair and then, if it is the session owner, turn auth on and lock out every unpaired client. Anyone could already take control in `off` mode, and DIY installs have a shell to recover with the steps above. Firmware images stay `off` until the box's button and provisioning exist.
 

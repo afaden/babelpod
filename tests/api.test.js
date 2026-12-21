@@ -222,6 +222,101 @@ describe('Socket.IO API Contract', () => {
       expect(await getWithHost(`localhost:${TEST_PORT}`)).toBe(200);
     });
 
+    // Raw Engine.IO requests, so headers can change after the handshake
+    function engineRequest({ method = 'GET', query = '', headers = {}, body }) {
+      return new Promise((resolve, reject) => {
+        const request = http.request({
+          host: '127.0.0.1', port: TEST_PORT, method,
+          path: `/socket.io/?EIO=4&transport=polling${query}`,
+          headers: { Host: `localhost:${TEST_PORT}`, 'Content-Type': 'text/plain;charset=UTF-8', ...headers }
+        }, (response) => {
+          let text = '';
+          response.on('data', (chunk) => { text += chunk; });
+          response.on('end', () => resolve({ status: response.statusCode, body: text }));
+        });
+        request.on('error', reject);
+        request.end(body);
+      });
+    }
+
+    async function openPollingSession() {
+      const handshake = await engineRequest({});
+      expect(handshake.status).toBe(200);
+      return JSON.parse(handshake.body.slice(1)).sid;
+    }
+
+    // Engine.IO close packet, so the session does not linger as a connected client
+    function closePollingSession(sid) {
+      return engineRequest({ method: 'POST', query: `&sid=${sid}`, body: '1' });
+    }
+
+    function upgradeRequest(sid, headers) {
+      return new Promise((resolve, reject) => {
+        const request = http.request({
+          host: '127.0.0.1', port: TEST_PORT, path: `/socket.io/?EIO=4&transport=websocket&sid=${sid}`,
+          headers: {
+            Host: `localhost:${TEST_PORT}`, Connection: 'Upgrade', Upgrade: 'websocket',
+            'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers
+          }
+        });
+        request.on('upgrade', (response, socket) => { socket.destroy(); resolve(response.statusCode); });
+        request.on('response', (response) => { response.resume(); resolve(response.statusCode); });
+        request.on('error', reject);
+        request.end();
+      });
+    }
+
+    test('re-checks long-polling requests that carry a session id', async () => {
+      const sid = await openPollingSession();
+      const query = `&sid=${sid}`;
+      const foreignOrigin = await engineRequest({ method: 'POST', query, body: '40', headers: { Origin: 'http://evil.example' } });
+      expect(foreignOrigin.status).toBe(403);
+      expect(foreignOrigin.body).toMatch(/\*\.local names/);
+      expect((await engineRequest({ method: 'POST', query, body: '40', headers: { Host: 'evil.example' } })).status).toBe(403);
+      expect((await engineRequest({ query, headers: { Origin: 'http://evil.example' } })).status).toBe(403);
+
+      const sameOrigin = { Origin: `http://localhost:${TEST_PORT}` };
+      expect(await engineRequest({ method: 'POST', query, body: '40', headers: sameOrigin })).toEqual({ status: 200, body: 'ok' });
+      const reply = await engineRequest({ query, headers: sameOrigin });
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatch(/^40/);
+      await closePollingSession(sid);
+    });
+
+    test('closes a refused upgrade even when the client never closes its side', async () => {
+      const net = require('net');
+      const socket = net.connect({ host: '127.0.0.1', port: TEST_PORT, allowHalfOpen: true });
+      const closed = new Promise((resolve) => socket.on('close', resolve));
+      socket.on('error', () => {});
+      let reply = '';
+      socket.on('data', (chunk) => { reply += chunk; });
+      socket.write([
+        'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1', `Host: localhost:${TEST_PORT}`,
+        'Origin: http://evil.example', 'Connection: Upgrade', 'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''
+      ].join('\r\n'));
+      await new Promise((resolve) => socket.once('end', resolve));
+      expect(reply).toMatch(/^HTTP\/1\.1 403 Forbidden/);
+      expect(reply).toMatch(/\*\.local names/);
+      // Once the server has closed its socket fully, the first write from the
+      // half-open client is answered with a reset and the second fails (EPIPE);
+      // a server that only half-closed would accept both
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      socket.write('still here');
+      setTimeout(() => { if (!socket.destroyed) socket.write('still here'); }, 200);
+      const outcome = await Promise.race([closed.then(() => 'closed'), new Promise((resolve) => setTimeout(() => resolve('open'), 2000))]);
+      socket.destroy();
+      expect(outcome).toBe('closed');
+    });
+
+    test('re-checks the websocket upgrade of a polling session', async () => {
+      const sid = await openPollingSession();
+      expect(await upgradeRequest(sid, { Origin: 'http://evil.example' })).toBe(403);
+      expect(await upgradeRequest(sid, { Host: 'evil.example' })).toBe(403);
+      expect(await upgradeRequest(sid, { Origin: `http://localhost:${TEST_PORT}` })).toBe(101);
+      await closePollingSession(sid);
+    });
+
     test('setConfig validates allowedHosts', async () => {
       client = await connectClient();
       await becomeOwner(client);
@@ -1217,6 +1312,58 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(remaining).toEqual(expect.arrayContaining(['.other.tmp', 'x.tmp']));
     expect(remaining).not.toContain('.babelpod.config.json.42.tmp');
   }, 20000);
+
+  test('in the app directory it removes only stale atomic-write temporary files', () => {
+    const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');
+    const directory = makeRoot();
+    const kept = [
+      'index.js', 'package.json', 'babelpod.config.json', 'clients.json', '.gitignore',
+      '.babelpod.config.json.tmp', 'babelpod.config.json.42.tmp', '.babelpod.config.json.42.tmp.bak',
+      '.package.json.42.tmp', '.clients.json.4x.tmp', `.clients.json.${process.pid}.tmp`
+    ];
+    for (const name of [...kept, '.babelpod.config.json.42.tmp', '.clients.json.43.tmp']) {
+      fs.writeFileSync(path.join(directory, name), 'contents');
+    }
+    fs.mkdirSync(path.join(directory, '.clients.json.44.tmp'));
+    const removed = removeStaleTemporaryFiles(directory, { info: () => {} });
+    expect(removed.sort()).toEqual(['.babelpod.config.json.42.tmp', '.clients.json.43.tmp']);
+    expect(fs.readdirSync(directory).sort()).toEqual([...kept, '.clients.json.44.tmp'].sort());
+  });
+
+  test('without BABELPOD_DATA_DIR the server cleans stale temporary files from the app directory', async () => {
+    const appDirectory = makeRoot();
+    const repositoryDirectory = path.join(__dirname, '..');
+    fs.copyFileSync(path.join(repositoryDirectory, 'index.js'), path.join(appDirectory, 'index.js'));
+    for (const name of ['lib', 'node_modules', 'index.html', 'package.json']) {
+      fs.symlinkSync(path.join(repositoryDirectory, name), path.join(appDirectory, name));
+    }
+    fs.writeFileSync(path.join(appDirectory, '.clients.json.42.tmp'), 'stale');
+    fs.writeFileSync(path.join(appDirectory, 'x.tmp'), 'keep');
+    const environment = { ...process.env, BABEL_PORT: String(TEST_PORT + 1), DISABLE_PCM: '1' };
+    delete environment.BABELPOD_DATA_DIR;
+    const child = spawn(process.execPath, [path.join(appDirectory, 'index.js')], { env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
+    await new Promise((resolve) => {
+      let stdout = '';
+      child.stdout.on('data', (data) => {
+        stdout += data;
+        if (stdout.includes('Babelpod listening')) resolve();
+      });
+    });
+    await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    const remaining = fs.readdirSync(appDirectory);
+    expect(remaining).toContain('x.tmp');
+    expect(remaining).not.toContain('.clients.json.42.tmp');
+  }, 20000);
+
+  test('carries paired clients across when moving to BABELPOD_DATA_DIR', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    fs.writeFileSync(path.join(legacyDirectory, 'clients.json'), '{"clients":[]}');
+    expect(migrateLegacyData(legacyDirectory, dataDirectory, { info: () => {} })).toEqual(['clients.json']);
+    expect(fs.readFileSync(path.join(dataDirectory, 'clients.json'), 'utf8')).toBe('{"clients":[]}');
+    expect(fs.existsSync(path.join(legacyDirectory, 'clients.json'))).toBe(true);
+  });
 
   test('without BABELPOD_DATA_DIR it leaves foreign .tmp files in the app directory alone', () => {
     const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');

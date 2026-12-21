@@ -67,6 +67,14 @@ if (process.env.BABELPOD_DATA_DIR) {
     console.error(`Fatal: ${error.message}`);
     process.exit(1);
   }
+} else {
+  // Safe in the app directory (a git checkout): only the exact atomic-write
+  // temporary names of the config and clients.json are matched.
+  try {
+    removeStaleTemporaryFiles(DATA_DIR, log);
+  } catch (error) {
+    log.warn(`Could not remove stale temporary files in ${DATA_DIR}: ${error.message}`);
+  }
 }
 const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
@@ -252,8 +260,24 @@ app.use((request, response, next) => {
   if (isRequestAllowed(request)) return next();
   response.status(403).type('text/plain').send(DENIED_HOST_MESSAGE);
 });
-const io = new Server(server, {
-  allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+const io = new Server(server);
+// Every Engine.IO request is checked, not only the handshake: later long-polling
+// requests and the websocket upgrade carry a session id and would otherwise skip it.
+io.engine.use((request, response, next) => {
+  if (isRequestAllowed(request)) return next();
+  if (response instanceof http.ServerResponse) {
+    response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    response.end(DENIED_HOST_MESSAGE);
+    return;
+  }
+  // A websocket upgrade: Engine.IO's stand-in response cannot send a status line
+  const { socket } = response;
+  socket.on('error', () => {});
+  // Close fully once the reply is flushed, and within a second regardless, so a
+  // client that never closes its side cannot hold the connection open
+  const destroySocket = () => { if (!socket.destroyed) socket.destroy(); };
+  setTimeout(destroySocket, 1000).unref();
+  socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(DENIED_HOST_MESSAGE)}\r\n\r\n${DENIED_HOST_MESSAGE}`, destroySocket);
 });
 
 // Runs after the Origin and Host checks above. In 'required' mode a connection
