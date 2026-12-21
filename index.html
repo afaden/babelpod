@@ -151,7 +151,7 @@
       }
 
       /* Session overlay */
-      #sessionOverlay {
+      #sessionOverlay, #pairingOverlay {
         position: fixed;
         top: 0;
         left: 0;
@@ -165,16 +165,16 @@
         flex-direction: column;
         z-index: 9999;
       }
-      #sessionOverlay h1 {
+      #sessionOverlay h1, #pairingOverlay h1 {
         font-size: 1.2rem;
         text-align: center;
         padding: 0 1rem;
       }
-      #sessionOverlay p {
+      #sessionOverlay p, #pairingOverlay p {
         text-align: center;
         padding: 0 1rem;
       }
-      #sessionOverlay button {
+      #sessionOverlay button, #pairingOverlay button {
         margin-top: 1rem;
         padding: 0.75rem 1.5rem;
         font-size: 1rem;
@@ -184,8 +184,49 @@
         color: white;
         cursor: pointer;
       }
-      #sessionOverlay button:hover {
+      #sessionOverlay button:hover, #pairingOverlay button:hover {
         background: #666;
+      }
+      /* Above the session overlay: an unpaired browser has no session to take over */
+      #pairingOverlay {
+        z-index: 10000;
+        background: rgba(0, 0, 0, 0.9);
+      }
+      #pairingOverlay input {
+        padding: 0.5rem;
+        font-size: 1rem;
+        width: min(20rem, 80vw);
+        background: #2a2a2a;
+        border: 1px solid #444;
+        border-radius: 4px;
+        color: #ddd;
+      }
+      #pairingOverlay button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .paired-clients {
+        list-style: none;
+        padding: 0;
+        margin: 0.5rem 0 0;
+      }
+      .paired-clients li {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0.4rem 0;
+        border-bottom: 1px solid #333;
+        font-size: 0.9rem;
+      }
+      .paired-clients .paired-client-details {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .paired-clients .paired-client-dates {
+        display: block;
+        font-size: 0.75rem;
+        color: #999;
       }
 
       /* Autoconnect controls */
@@ -511,6 +552,15 @@
             <p id="plugSetupStatus" style="font-size: 0.8rem; color: #999; margin: 0.5rem 0 0; min-height: 1rem;"></p>
           </div>
 
+          <!-- Authentication (v1.1): shown only when the server sends state.clients -->
+          <div id="pairedClientsSection" style="display: none;">
+            <label style="margin-top: 1.5rem;">Paired Devices</label>
+            <p id="authenticationModeText" style="font-size: 0.85rem; color: #999; margin: 0 0 0.5rem;"></p>
+            <p id="thisBrowserPaired" style="display: none; font-size: 0.9rem; color: #4CAF50; margin: 0;">✓ This browser is paired</p>
+            <button class="save-button" id="pairThisBrowserButton" style="display: none; margin-top: 0;" onclick="openPairingScreen(false)">Pair this browser</button>
+            <ul class="paired-clients" id="pairedClientsList"></ul>
+          </div>
+
           <!-- Shown only when the server advertises state.canRebootHost -->
           <div id="hostRebootSection" style="display: none;">
             <label style="margin-top: 1.5rem;">Restart</label>
@@ -527,6 +577,17 @@
       <h1>You are not controlling BabelPod</h1>
       <p>Another user is controlling. You can take over.</p>
       <button id="takeOverBtn">Take Over Control</button>
+    </div>
+
+    <div id="pairingOverlay" role="dialog" aria-labelledby="pairingTitle">
+      <h1 id="pairingTitle">This AirSpin requires pairing.</h1>
+      <label for="pairingLabel">Name for this browser</label>
+      <input type="text" id="pairingLabel" maxlength="64" autocomplete="off" />
+      <p id="pairingMessage" role="status"></p>
+      <div>
+        <button id="pairingButton" onclick="pairThisBrowser()">Pair</button>
+        <button id="pairingCancelButton" onclick="cancelPairing()">Cancel</button>
+      </div>
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
@@ -570,6 +631,7 @@
       let turntablePowerPendingTimeout = null;
       let plugSetupPending = false;
       let plugSetupTimeout = null;
+      let pairedClients = null; // state.clients / clients — null when the server has no authentication
 
       const inputsList = document.getElementById("inputsList");
       const volumeRange = document.getElementById("outputVolume");
@@ -802,6 +864,8 @@
         renderPlugSettings();
         canRebootHost = s.canRebootHost === true;
         renderHostReboot();
+        pairedClients = Array.isArray(s.clients) ? s.clients : null;
+        renderPairedClients();
         hasReceivedState = true;
 
         renderInputsList();
@@ -900,6 +964,11 @@
         lastEmittedInput = null;
         lastEmittedOutputVolume = {};
         updateOverlay();
+        renderPairedClients();
+      });
+      socket.on("clients", (d) => {
+        pairedClients = Array.isArray(d.clients) ? d.clients : [];
+        renderPairedClients();
       });
       socket.on("status", (d) => { showStatus(d.message); });
       socket.on("serverError", (d) => {
@@ -951,12 +1020,22 @@
         lastEmittedOutputVolume = {};
         showStatus("Connected to BabelPod server");
       });
-      socket.on("disconnect", () => {
-        showError("Disconnected from server. Attempting to reconnect...");
+      socket.on("disconnect", (reason) => {
         hasReceivedState = false;
         renderWarnings();
+        if (reason === "io client disconnect") return; // our own reconnect after pairing
+        showError("Disconnected from server. Attempting to reconnect...");
+        // The server disconnects a connection only when its client was revoked or
+        // auth was turned on; Socket.IO does not retry that by itself. Reconnect
+        // to find out whether this browser still may (if not: the pairing screen).
+        if (reason === "io server disconnect") socket.connect();
       });
       socket.on("connect_error", (error) => {
+        if (error.message === "unauthorized") {
+          socket.disconnect(); // no retry loop: wait for the user to pair
+          openPairingScreen(true);
+          return;
+        }
         showError("Connection error: " + error.message);
       });
 
@@ -965,6 +1044,7 @@
         currentConfig = c;
         updateSettingsForm();
         updateServerName();
+        renderPairedClients();
         renderWarnings();
 
         if (waitingForConfigConfirmation) {
@@ -1112,6 +1192,188 @@
         const button = document.getElementById("rebootHostButton");
         button.disabled = true;
         button.textContent = "Restarting…";
+      }
+
+      // Authentication (v1.1): the paired-client list and pairing this browser.
+      // Labels come from other clients: always textContent, never innerHTML.
+      function renderPairedClients() {
+        const section = document.getElementById("pairedClientsSection");
+        section.style.display = pairedClients ? "" : "none";
+        if (!pairedClients) return;
+        const authenticationMode = currentConfig.authMode === "required" ? "required" : "off";
+        document.getElementById("authenticationModeText").textContent = `Authentication: ${authenticationMode}`;
+        const thisBrowserIsPaired = pairedClients.some((client) => client.isYou === true);
+        document.getElementById("thisBrowserPaired").style.display = thisBrowserIsPaired ? "" : "none";
+        // In required mode a connected browser is already paired. Never pair automatically:
+        // each pairing uses one of the 32 slots.
+        document.getElementById("pairThisBrowserButton").style.display =
+          authenticationMode === "off" && !thisBrowserIsPaired ? "" : "none";
+        const list = document.getElementById("pairedClientsList");
+        list.replaceChildren();
+        pairedClients.forEach((client) => {
+          const item = document.createElement("li");
+          const details = document.createElement("span");
+          details.className = "paired-client-details";
+          details.textContent = client.label + (client.isYou ? " (this browser)" : "");
+          const dates = document.createElement("span");
+          dates.className = "paired-client-dates";
+          const lastUsed = client.lastUsedAt ? new Date(client.lastUsedAt).toLocaleString() : "never";
+          dates.textContent = `Paired ${new Date(client.createdAt).toLocaleString()} · Last used ${lastUsed}`;
+          details.appendChild(dates);
+          item.appendChild(details);
+          if (isOwner) {
+            const removeButton = document.createElement("button");
+            removeButton.className = "save-button danger";
+            removeButton.style.marginTop = "0";
+            removeButton.textContent = "Remove";
+            removeButton.addEventListener("click", () => removePairedClient(client));
+            item.appendChild(removeButton);
+          }
+          list.appendChild(item);
+        });
+      }
+
+      function removePairedClient(client) {
+        const question = client.isYou
+          ? "Remove this browser? You will need to pair again."
+          : `Remove "${client.label}"? It will need to pair again.`;
+        if (!confirm(question)) return;
+        socket.emit("revokeClient", { id: client.id }); // failures arrive as serverError
+      }
+
+      const pairingRetryMilliseconds = 2000;
+      const pairingTimeLimitMilliseconds = 2 * 60 * 1000;
+      let pairingRequired = false; // the server refused this browser; otherwise pairing from settings
+      let pairingActive = false; // a Pair attempt is running (request or waiting to poll)
+      let pairingRequestInFlight = false;
+      let pairingRetryTimeout = null;
+      let pairingDeadline = 0;
+
+      function defaultPairingLabel() {
+        const userAgent = navigator.userAgent;
+        const browser = /Edg\//.test(userAgent) ? "Edge"
+          : /Firefox\/|FxiOS/.test(userAgent) ? "Firefox"
+          : /Chrome\/|CriOS/.test(userAgent) ? "Chrome"
+          : /Safari\//.test(userAgent) ? "Safari" : "Browser";
+        const platform = /iPhone/.test(userAgent) ? "iPhone"
+          : /iPad/.test(userAgent) ? "iPad"
+          : /Android/.test(userAgent) ? "Android"
+          : /Macintosh|Mac OS X/.test(userAgent) ? "Mac"
+          : /Windows/.test(userAgent) ? "Windows"
+          : /Linux/.test(userAgent) ? "Linux" : "";
+        return platform ? `${browser} on ${platform}` : browser;
+      }
+
+      function openPairingScreen(required) {
+        pairingRequired = required;
+        document.getElementById("pairingTitle").textContent =
+          required ? "This AirSpin requires pairing." : "Pair this browser";
+        const labelInput = document.getElementById("pairingLabel");
+        if (!labelInput.value) labelInput.value = defaultPairingLabel();
+        if (!pairingActive) showPairingMessage("");
+        document.getElementById("pairingOverlay").style.display = "flex";
+      }
+
+      function showPairingMessage(message) {
+        document.getElementById("pairingMessage").textContent = message;
+      }
+
+      function stopPairing(retryButtonText = "Pair") {
+        pairingActive = false;
+        if (pairingRetryTimeout) clearTimeout(pairingRetryTimeout);
+        pairingRetryTimeout = null;
+        const button = document.getElementById("pairingButton");
+        button.disabled = false;
+        button.textContent = retryButtonText;
+      }
+
+      function pairThisBrowser() {
+        if (pairingActive) return;
+        pairingActive = true;
+        pairingDeadline = Date.now() + pairingTimeLimitMilliseconds;
+        document.getElementById("pairingButton").disabled = true;
+        showPairingMessage("Pairing…");
+        sendPairingRequest();
+      }
+
+      function cancelPairing() {
+        stopPairing();
+        showPairingMessage("");
+        if (!pairingRequired) document.getElementById("pairingOverlay").style.display = "none";
+      }
+
+      // Waits, then sends the same request again, unless that would pass the 2-minute limit
+      function retryPairingAfter(milliseconds, message, messageIfTooLate = "Pairing timed out. Try again.") {
+        if (Date.now() + milliseconds > pairingDeadline) {
+          stopPairing("Try Again");
+          showPairingMessage(messageIfTooLate);
+          return;
+        }
+        showPairingMessage(message);
+        pairingRetryTimeout = setTimeout(sendPairingRequest, milliseconds);
+      }
+
+      // POST /api/pair. A 200 sets the HttpOnly cookie; the token in the body is never read.
+      async function sendPairingRequest() {
+        pairingRetryTimeout = null;
+        if (!pairingActive || pairingRequestInFlight) return;
+        pairingRequestInFlight = true;
+        let response = null;
+        try {
+          response = await fetch("/api/pair", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ label: document.getElementById("pairingLabel").value }),
+          });
+        } catch (error) {
+          response = null;
+        }
+        pairingRequestInFlight = false;
+        if (!pairingActive) return; // cancelled while the request was out
+        if (response && response.status === 200) {
+          stopPairing();
+          document.getElementById("pairingOverlay").style.display = "none";
+          // A connection opened before pairing stays unpaired: a new handshake sends the cookie
+          socket.disconnect();
+          socket.connect();
+          return;
+        }
+        if (!response) {
+          stopPairing("Try Again");
+          showPairingMessage("Could not reach the AirSpin. Try again.");
+          return;
+        }
+        const bodyText = await response.text().catch(() => "");
+        let errorText = null; // the "error" string of a JSON body from /api/pair
+        try {
+          const body = JSON.parse(bodyText);
+          if (body && typeof body.error === "string") errorText = body.error;
+        } catch (error) {
+          errorText = null;
+        }
+        if (!pairingActive) return;
+        if (response.status === 403 && errorText !== null) {
+          // The closed-window answer: keep asking until the button is pressed
+          retryPairingAfter(pairingRetryMilliseconds, "Press the button on your AirSpin");
+        } else if (response.status === 403) {
+          // Not from /api/pair: the plain-text Host/Origin refusal, which polling cannot fix
+          stopPairing("Try Again");
+          const plainText = bodyText.trim();
+          showPairingMessage(plainText && plainText.length <= 200 && !plainText.startsWith("<")
+            ? plainText : "This address is not allowed to pair.");
+        } else if (response.status === 429) {
+          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+          const waitSeconds = Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 1 ? retryAfterSeconds : 60;
+          const rateLimitMessage = errorText ?? "Too many pairing requests. Wait a minute, then try again.";
+          retryPairingAfter(waitSeconds * 1000, rateLimitMessage, rateLimitMessage);
+        } else if (response.status === 409) {
+          stopPairing("Try Again");
+          showPairingMessage("Too many paired clients. Remove one from another paired device first.");
+        } else {
+          stopPairing("Try Again");
+          showPairingMessage(errorText ?? "Pairing failed.");
+        }
       }
 
       // Autoconnect controls

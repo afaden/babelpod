@@ -21,8 +21,8 @@ module.exports = [
     languageOptions: { globals: { ...globals.jest } },
   },
   {
-    // ui.test.js runs under jsdom
-    files: ['tests/ui.test.js'],
+    // The web UI tests run under jsdom
+    files: ['tests/ui.test.js', 'tests/uiPairing.test.js'],
     languageOptions: { globals: { ...globals.browser } },
   },
 ];
