@@ -1,5 +1,18 @@
 # Backlog
 
+## Replace mdns-js for the `_babelpod._tcp` advertisement
+
+BabelPod advertises itself with mdns-js 1.0.3, which looks unmaintained (1.0.3 is the last release) and has bugs we now work around (AirPlay discovery uses dnssd2 and is not affected):
+
+- `Advertisement.stop()` filters `internal.services` the wrong way round (`service === self`, `lib/advertisement.js` lines 176–177), keeping the stopped advertisement and dropping every other one, so a stopped name keeps answering. `probeAndAdvertise` has the same wrong-way filter on `internal.probes` (line 111).
+- The goodbye sent by `stop()` calls `networking.stop()` on the single process-wide `Networking` (lines 179–184), closing every socket, including ones a newer advertisement has just bound.
+- `Networking.started` is never set to true, so each `start()` opens new sockets.
+- Every announcement sets the cache-flush bit on the shared `_babelpod._tcp` PTR record, which can briefly flush other BabelPods' PTR records from browsers' caches.
+- We depend on two private paths (`lib/babelpodAdvertisement.js`): `mdns-js/lib/packetfactory` (`buildANPacket`), and the advertisement's internal fields (`options.name`, `options.txt`, `nameSuffix`, `alias`, `status`), to update the TXT record and rename in place (PRs #82 and #85).
+- A rename is not conflict-probed: mdns-js cannot re-probe a running advertisement, so two boxes given the same display name would both claim it.
+
+A replacement must pass, as a scripted test rather than by hand, the checks run manually for PR #85: start the server, rename it twice with `setConfig` `displayName`, and confirm with `dns-sd -L` (or `avahi-browse -rt`) that only the newest name resolves; and flip `authMode` with `setConfig` and confirm the `auth=` TXT value changes within a few seconds without a restart. It must also probe for conflicts on first publish and on rename.
+
 ## Test turntable plug commissioning from scratch (real hardware)
 
 In-app plug setup (`setupTurntablePlug`, PR #26) is deployed, but only the **boot-reconnect** path (`init`→`connect` to the already-commissioned plug) and the runtime-engagement of matter.js (commissioning begins, fails cleanly on a bad code) have been verified on hardware. A **full from-scratch commission via the in-app flow has not been exercised on a real plug** — doing so requires decommissioning the current plug (stop service, clear `.matter-storage/`, then commission a fresh plug in pairing mode through the web UI Settings form). Verify this end-to-end before relying on the in-app path to onboard a new plug.
