@@ -3,7 +3,7 @@
  * These tests don't require hardware and test pure logic functions
  */
 
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, readPcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
 
 describe('BabelPod Utility Functions', () => {
   describe('resolveDefaultInputId', () => {
@@ -24,6 +24,25 @@ describe('BabelPod Utility Functions', () => {
 
     test('returns no input when none are available', () => {
       expect(resolveDefaultInputId('bluealsa:x', [])).toEqual({ inputId: null, configuredInputUnavailable: false });
+    });
+  });
+
+  describe('readPcmDevices', () => {
+    const errorWithCode = code => Object.assign(new Error(code), { code });
+
+    test('a missing /proc/asound/pcm means no sound cards, not an error', () => {
+      const result = readPcmDevices(() => { throw errorWithCode('ENOENT'); });
+      expect(result).toEqual({ outputs: [], inputs: [], soundCardsPresent: false });
+    });
+
+    test('other read errors still throw', () => {
+      expect(() => readPcmDevices(() => { throw errorWithCode('EACCES'); })).toThrow('EACCES');
+    });
+
+    test('parses the file when it exists', () => {
+      const result = readPcmDevices(() => '00-00: bcm2835 Headphones : bcm2835 Headphones : playback 8\n');
+      expect(result.soundCardsPresent).toBe(true);
+      expect(result.outputs.map(output => output.id)).toEqual(['plughw:0,0']);
     });
   });
 

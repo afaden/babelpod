@@ -26,7 +26,7 @@ const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = requ
 const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
 const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
 const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName, memberDroppedOutMessage } = require('./lib/airplayFailures');
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, readPcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
@@ -1071,13 +1071,18 @@ let availablePcmInputs = [];
 let availableAirplayOutputs = [];
 let unifiedOutputs = [];
 
-// Scan for PCM devices
+// Scan for PCM devices. Runs every 10 s, so a missing sound card is logged
+// once per change rather than as a stack trace on every scan.
+let soundCardsWereMissing = false;
 function scanPcmDevices() {
   try {
-    const text = fs.readFileSync('/proc/asound/pcm', 'utf8');
-    const { outputs, inputs } = parsePcmDevices(text);
+    const { outputs, inputs, soundCardsPresent } = readPcmDevices(fs.readFileSync);
     availablePcmOutputs = outputs;
     availablePcmInputs = inputs;
+    if (!soundCardsPresent && !soundCardsWereMissing) {
+      console.warn('No sound cards: /proc/asound/pcm does not exist');
+    }
+    soundCardsWereMissing = !soundCardsPresent;
   } catch (e) {
     console.error("Error scanning /proc/asound/pcm:", e);
     // Don't crash - just log and continue with empty lists

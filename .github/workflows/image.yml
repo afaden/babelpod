@@ -100,7 +100,9 @@ jobs:
       # (same BCM2710 SoC as the Pi Zero 2 W) boots the image's own Pi kernel from an
       # emulated SD card; no KVM machine can emulate a Pi, so this is plain emulation.
       - name: Install QEMU
-        run: sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils
 
       - name: Boot test under QEMU
         env:

@@ -23,13 +23,14 @@ report(/^Seccomp:\s*2$/m.test(status), 'a seccomp filter is installed');
 report(/^CapEff:\s*0+$/m.test(status), 'no effective capabilities');
 report(process.getuid() !== 0, 'runs as the service user', `uid ${process.getuid()}`);
 
-// Writable only under /data
+// Writable only under /data. Only EROFS proves ProtectSystem=strict: EACCES
+// would come from plain file ownership with no sandbox at all.
 const writeToData = attempt(() => { fs.writeFileSync('/data/boot-test-probe', 'x'); fs.unlinkSync('/data/boot-test-probe'); });
 report(!writeToData, 'can write to /data', writeToData && writeToData.code);
 const writeToApplication = attempt(() => fs.writeFileSync('/opt/babelpod/boot-test-probe', 'x'));
-report(writeToApplication && ['EROFS', 'EACCES', 'EPERM'].includes(writeToApplication.code), 'cannot write to /opt/babelpod', writeToApplication ? writeToApplication.code : 'the write succeeded');
+report(writeToApplication && writeToApplication.code === 'EROFS', 'cannot write to /opt/babelpod', writeToApplication ? writeToApplication.code : 'the write succeeded');
 const writeToEtc = attempt(() => fs.writeFileSync('/etc/boot-test-probe', 'x'));
-report(writeToEtc && ['EROFS', 'EACCES', 'EPERM'].includes(writeToEtc.code), 'cannot write to /etc', writeToEtc ? writeToEtc.code : 'the write succeeded');
+report(writeToEtc && writeToEtc.code === 'EROFS', 'cannot write to /etc', writeToEtc ? writeToEtc.code : 'the write succeeded');
 
 // ALSA: /proc/asound readable, and a capture and a playback device open under DevicePolicy=closed
 const listing = attempt(() => fs.readdirSync('/proc/asound'));
