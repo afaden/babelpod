@@ -158,3 +158,22 @@ describe('stopAirplayDevice', () => {
     expect(forgotten).toEqual(['a:7000']);
   });
 });
+
+describe('createAirplayVolumeSender ready state', () => {
+  test('is the one record of which receivers are ready', () => {
+    const sender = createAirplayVolumeSender({ sendVolume: () => {}, schedule: () => 0, cancel: () => {} });
+    expect(sender.isReady('a:7000')).toBe(false);
+    sender.markReady('a:7000', 10);
+    expect(sender.isReady('a:7000')).toBe(true);
+    sender.forget('a:7000');
+    expect(sender.isReady('a:7000')).toBe(false);
+  });
+
+  test('records ready without sending when no level is known', () => {
+    const sent = [];
+    const sender = createAirplayVolumeSender({ sendVolume: (...args) => sent.push(args), schedule: () => 0, cancel: () => {} });
+    sender.markReady('a:7000', undefined);
+    expect(sender.isReady('a:7000')).toBe(true);
+    expect(sent).toEqual([]);
+  });
+});

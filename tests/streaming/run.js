@@ -231,16 +231,9 @@ async function main() {
 
     socket.emit('setInput', { id: 'plughw:9,9' }); // served by the stand-in arecord
     await waitForEvent(socket, 'input', (payload) => payload.id === 'plughw:9,9', 10000);
-    // Early mDNS announcements can carry only a link-local IPv6 address, which cannot be
-    // connected to, and BabelPod does not retry a session started on it. The address is not
-    // in the Socket.IO API, so read it from BabelPod's own discovery log line.
-    // TODO(#59): drop this wait once a session started on a link-local address is retried.
-    const receiverHasIpv4Address = () => {
-      const announcements = [...serverLogText.matchAll(/(?:discovered: .+ at|moved from \S+ to) (\S+)/g)];
-      return /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(announcements.at(-1)?.[1] || '');
-    };
-    if (!await waitUntil(receiverHasIpv4Address, 30000)) throw new Error('BabelPod never learned an IPv4 address for the receiver (see #59)');
-
+    // Select as soon as the receiver is discovered. An early mDNS announcement can carry only a
+    // link-local IPv6 address, which cannot be connected to; BabelPod must start the session
+    // when the IPv4 address arrives (#59), or no audio arrives and the test fails.
     // The volume is sent straight after selecting, while the session is still connecting
     // (the receiver starts at the seeded 50, -15 dB). BabelPod must apply it once the session
     // is ready (#58); the level check below fails if it is lost (-43.9 dBFS instead of -15).
