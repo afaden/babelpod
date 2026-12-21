@@ -14,6 +14,12 @@ jobs:
         with:
           node-version: 20
       - run: npm ci
+      - name: package-lock.json matches package.json
+        # npm ci ignores lock entries package.json no longer uses, so a
+        # dependency removed from package.json can linger in the lock.
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code package-lock.json
       - run: node -c index.js
       - run: npx eslint .
       - run: npm test
