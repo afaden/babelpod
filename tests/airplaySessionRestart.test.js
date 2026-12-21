@@ -33,6 +33,7 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
     stopped: [],
     messages: [],
     deselected: [],
+    outputEvents: [], // the selection as clients are sent it
     now: 0,
     timers: [],
   };
@@ -64,6 +65,10 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
       world.deselected.push(output.uiId);
       world.selected = world.selected.filter(id => id !== output.uiId);
       supervisor.selectionChanged(output.uiId);
+    },
+    keepMember: (outputId, member) => {
+      world.selected = world.selected.map(id => id === outputId ? `air:${member.name}` : id);
+      world.outputEvents.push([...world.selected]);
     },
     announce: message => world.messages.push(message),
     warn: () => {},
@@ -265,6 +270,35 @@ describe('session supervisor with a fake discovery (#59)', () => {
       world.discover(['10.0.0.2'], { name: 'Right', pair: 'Pair' });
       expect(world.started).toEqual(['10.0.0.1:7000', '10.0.0.2:7000']);
       expect(world.stopped).not.toContain('10.0.0.1:7000');
+    });
+
+    test('a member that vanishes during a restart back-off is reported without cutting the member that is playing', () => {
+      const world = setUpPair();
+      world.discover(['10.0.0.2'], { name: 'Right', pair: 'Pair' }); // Right starts on its new address
+      world.ready.delete('10.0.0.2:7000'); // ... but is not ready
+      world.discover(['10.0.0.3'], { name: 'Right', pair: 'Pair' }); // queues a restart with back-off
+      world.vanish('Right');
+      world.advance(10000);
+      // clients are sent the remaining member's own output, which exists in the list
+      expect(world.messages).toEqual(['Right dropped out; Left is still playing.']);
+      expect(world.outputEvents).toEqual([['air:Left']]);
+      expect(world.selected).toEqual(['air:Left']);
+      expect(buildUnifiedOutputs([], world.devices).map(({ uiId }) => uiId)).toContain('air:Left');
+      expect(world.deselected).toEqual([]);
+      expect(world.ready.has('10.0.0.1:7000')).toBe(true);
+      expect(world.stopped).not.toContain('10.0.0.1:7000');
+    });
+
+    test('a pair with no streaming member is deselected when a member vanishes during a back-off', () => {
+      const world = createWorld({ sessionsBecomeReady: false });
+      world.discover(['10.0.0.1'], { name: 'Left', pair: 'Pair' });
+      world.discover(['10.0.0.2'], { name: 'Right', pair: 'Pair' });
+      world.select('airpair:Pair');
+      world.discover(['10.0.0.3'], { name: 'Right', pair: 'Pair' }); // 1st restart, immediate
+      world.discover(['10.0.0.4'], { name: 'Right', pair: 'Pair' }); // 2nd restart, 2 s back-off
+      world.vanish('Right');
+      world.advance(10000);
+      expect(world.deselected).toEqual(['airpair:Pair']);
     });
 
     test('a ready member that moves is left alone while its partner is restarted', () => {

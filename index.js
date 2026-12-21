@@ -21,17 +21,18 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
+const { createLogger, logRedacted, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
 const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
-const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
+const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName, memberDroppedOutMessage } = require('./lib/airplayFailures');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
-const { MatterPlugController } = require('./lib/plugController');
+const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
 const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
@@ -41,14 +42,7 @@ const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, cre
 // 1a) Log level
 // =======================
 // LOG_LEVEL env var: debug | info | warn | error (default: info)
-const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
-const currentLogLevel = LOG_LEVELS[(process.env.LOG_LEVEL || 'info').toLowerCase()] ?? LOG_LEVELS.info;
-const log = {
-  debug: (...args) => { if (currentLogLevel <= LOG_LEVELS.debug) console.log(...args); },
-  info: (...args) => { if (currentLogLevel <= LOG_LEVELS.info) console.log(...args); },
-  warn: (...args) => { if (currentLogLevel <= LOG_LEVELS.warn) console.warn(...args); },
-  error: (...args) => { if (currentLogLevel <= LOG_LEVELS.error) console.error(...args); },
-};
+const log = createLogger(process.env.LOG_LEVEL);
 log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 
 // =======================
@@ -155,7 +149,7 @@ function loadConfig() {
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
-    console.log("Loaded config:", config);
+    logRedacted(log, "Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
@@ -183,7 +177,7 @@ function saveConfig(partial) {
     // Only adopt the new values once they are on disk
     config = updatedConfig;
     saved = true;
-    console.log("Config saved:", config);
+    logRedacted(log, "Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
@@ -275,6 +269,16 @@ function deselectRefusingOutput(output) {
   activeAirPlayDevices = activeAirPlayDevices.filter(key => !deviceKeys.includes(key));
 }
 
+// A stereo pair lost a member while the other plays on: the pair is no longer an
+// output, so the selection moves to the remaining member's own output. Its
+// session is left alone (the output list is not synced).
+function keepRemainingMember(pairOutputId, member) {
+  selectedOutputs = [...new Set(selectedOutputs.map(id => id === pairOutputId ? `air:${member.name}` : id))];
+  io.emit('output', { ids: selectedOutputs });
+  volume = computeGroupVolume();
+  io.emit('volume', { value: volume });
+}
+
 const handleAirplayFailure = createAirplayFailureHandler({
   getUnifiedOutputs: () => unifiedOutputs,
   isDeviceActive: deviceKey => activeAirPlayDevices.includes(deviceKey),
@@ -312,6 +316,7 @@ const airplaySessionSupervisor = createAirplaySessionSupervisor({
   },
   settleHosts: () => settlePendingAirplayHosts(),
   deselect: deselectRefusingOutput,
+  keepMember: keepRemainingMember,
   announce: message => io.emit('serverError', { message }),
   warn: message => log.warn(message),
 });
@@ -762,7 +767,7 @@ async function applyTurntablePower(on) {
 function createPlugController() {
   const controller = new MatterPlugController({
     storagePath: path.join(DATA_DIR, '.matter-storage'),
-    logLevel: process.env.LOG_LEVEL,
+    logLevel: matterLogLevelFromEnvironment(process.env),
     log
   });
   controller.on('change', ({ on, reachable }) => {
@@ -823,8 +828,9 @@ async function startTurntablePlug() {
     updateAutoOffArming();
     broadcastTurntablePower();
   } catch (e) {
-    console.error("Turntable plug setup failed:", e.message);
-    io.emit('serverError', { message: `Turntable plug setup failed: ${e.message}` });
+    const reason = redactText(e.message, [config.turntablePlugPairingCode]);
+    console.error("Turntable plug setup failed:", reason);
+    io.emit('serverError', { message: `Turntable plug setup failed: ${reason}` });
   }
 }
 startTurntablePlug();
@@ -920,7 +926,7 @@ function startArecordForDevice(devId, isRetry = false) {
   const generation = ++inputGeneration;
 
   try {
-    console.log(`Starting arecord for device: ${devId}${isRetry ? ' (retry)' : ''}`);
+    log.debug(`Starting arecord for device: ${devId}${isRetry ? ' (retry)' : ''}`);
 
     arecordInstance = spawn("arecord", [
       "-D", devId, "-t", "raw", "-c", "2", "-f", "S16_LE", "-r", "44100", "--buffer-size=131072"
@@ -939,7 +945,7 @@ function startArecordForDevice(devId, isRetry = false) {
 
     io.emit('input', { id: currentInput });
     io.emit('status', { message: `Input ${isRetry ? 'reconnected' : 'switched'} to ${currentInput}` });
-    console.log(`Successfully started arecord for device: ${devId}`);
+    log.debug(`Successfully started arecord for device: ${devId}`);
   } catch (e) {
     console.error(`Failed to start arecord for device ${devId}:`, e);
     io.emit('serverError', { message: `Failed to start input: ${e.message}` });
@@ -1198,6 +1204,15 @@ browser.on('serviceDown', data => {
 
       updateAllOutputs();
 
+      // A stereo pair that lost a member while the other plays on becomes that member
+      selectedOutputs.filter(id => id.startsWith('airpair:') && !unifiedOutputs.some(o => o.uiId === id)).forEach(pairId => {
+        const remaining = availableAirplayOutputs.find(({ stereo, host, port }) =>
+          stereo === pairId.slice('airpair:'.length) && activeAirPlayDevices.includes(`${host}:${port}`));
+        if (!remaining) return;
+        keepRemainingMember(pairId, remaining);
+        io.emit('serverError', { message: memberDroppedOutMessage(name, remaining.name) });
+      });
+
       // Remove offline devices from selectedOutputs
       const validIds = new Set(unifiedOutputs.map(o => o.uiId));
       const cleanedOutputs = selectedOutputs.filter(id => validIds.has(id));
@@ -1267,7 +1282,7 @@ function advertiseService() {
         id: unitId
       }
     });
-    console.log("Advertising BabelPod service:", advertise);
+    log.debug("Advertising BabelPod service:", advertise);
     advertise.start();
   } catch (err) {
     console.log("Error advertising BabelPod service:", err);
@@ -1538,7 +1553,7 @@ io.on('connection', socket => {
   socket.on('setVolume', (data) => {
     const vol = data?.value;
     if (typeof vol !== 'number' || !Number.isFinite(vol)) return;
-    console.log("Changing output volume to:", vol);
+    log.debug("Changing output volume to:", vol);
 
     if (socket.id !== sessionOwner) return;
     try {
@@ -1606,7 +1621,7 @@ io.on('connection', socket => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
 
-    console.log("Updating config:", data);
+    logRedacted(log, "Updating config:", data);
     const oldDisplayName = config.displayName;
 
     // Only allow known fields
@@ -1686,8 +1701,9 @@ io.on('connection', socket => {
     commissionTurntablePlug(pairingCode)
       .then(() => io.emit('status', { message: 'Turntable plug commissioned' }))
       .catch(e => {
-        console.error("Plug commissioning failed:", e.message);
-        io.emit('serverError', { message: `Plug setup failed: ${e.message}` });
+        const reason = redactText(e.message, [pairingCode]);
+        console.error("Plug commissioning failed:", reason);
+        io.emit('serverError', { message: `Plug setup failed: ${reason}` });
       });
   });
 

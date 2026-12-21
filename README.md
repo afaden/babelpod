@@ -62,7 +62,8 @@ BabelPod supports the following environment variables for configuration:
 - **`DISABLE_PCM=1`**: Disable PCM device scanning. By default, PCM scanning is enabled. Set this to `1` if you don't use ALSA PCM input/output devices and want better performance.
 - **`BABEL_PORT=3000`**: Set the HTTP server port (default: 3000).
 - **`BABELPOD_DATA_DIR=/path`**: Directory holding `babelpod.config.json` and `.matter-storage` (default: the app directory). Created if missing.
-- **`LOG_LEVEL=info`**: `debug`, `info`, `warn` or `error` (default: `info`). Also sets the matter.js log level.
+- **`LOG_LEVEL=info`**: `debug`, `info`, `warn` or `error` (default: `info`). `warn` and `error` also quiet matter.js, but `debug` does not raise it.
+- **`MATTER_LOG_LEVEL=info`**: `debug`, `info`, `warn` or `error` for matter.js (the Matter smart plug library) alone. `debug` may log commissioning material (pairing codes, passcodes, discriminators), which BabelPod cannot redact, so use it only briefly and do not share the logs.
 
 Example:
 ```bash
