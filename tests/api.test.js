@@ -6,6 +6,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 
 const TEST_PORT = 3999;
@@ -142,6 +143,86 @@ describe('Socket.IO API Contract', () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
       expect(state.sessionOwner).toBe(client.id);
+    });
+  });
+
+  describe('Origin and Host checks', () => {
+    test('refuses a websocket connection from another site', async () => {
+      const error = await new Promise((resolve) => {
+        const attacker = ioClient(`http://localhost:${TEST_PORT}`, {
+          forceNew: true, transports: ['websocket'], reconnection: false,
+          extraHeaders: { Origin: 'http://evil.example' }
+        });
+        attacker.on('connect', () => { attacker.disconnect(); resolve(null); });
+        attacker.on('connect_error', (connectError) => { attacker.disconnect(); resolve(connectError); });
+      });
+      expect(error).not.toBeNull();
+    });
+
+    test('refuses a polling handshake from another site', async () => {
+      const error = await new Promise((resolve) => {
+        const attacker = ioClient(`http://localhost:${TEST_PORT}`, {
+          forceNew: true, transports: ['polling'], reconnection: false,
+          extraHeaders: { Origin: 'http://evil.example' }
+        });
+        attacker.on('connect', () => { attacker.disconnect(); resolve(null); });
+        attacker.on('connect_error', (connectError) => { attacker.disconnect(); resolve(connectError); });
+      });
+      expect(error).not.toBeNull();
+    });
+
+    test('allows a connection whose Origin matches the Host', async () => {
+      client = await connectClient({ extraHeaders: { Origin: `http://localhost:${TEST_PORT}` } });
+      expect(client.connected).toBe(true);
+    });
+
+    function getWithHost(hostHeader) {
+      return new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: TEST_PORT, path: '/', headers: { Host: hostHeader } }, (response) => {
+          response.resume();
+          response.on('end', () => resolve(response.statusCode));
+        }).on('error', reject);
+      });
+    }
+
+    test('GET / with a rebinding Host header gets 403', async () => {
+      expect(await getWithHost('evil.example')).toBe(403);
+    });
+
+    test('the 403 for a denied Host explains what is accepted and does not echo the Host', async () => {
+      const body = await new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: TEST_PORT, path: '/', headers: { Host: 'evil-marker.example' } }, (response) => {
+          let text = '';
+          response.on('data', (chunk) => { text += chunk; });
+          response.on('end', () => resolve(text));
+        }).on('error', reject);
+      });
+      expect(body).toMatch(/\*\.local names/);
+      expect(body).not.toMatch(/evil-marker/);
+    });
+
+    test('GET / with a .local Host header succeeds', async () => {
+      expect(await getWithHost(`some-other-box.local:${TEST_PORT}`)).toBe(200);
+    });
+
+    test('GET / with an allowed Host header succeeds', async () => {
+      expect(await getWithHost(`localhost:${TEST_PORT}`)).toBe(200);
+    });
+
+    test('setConfig validates allowedHosts', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const configPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: [' Music.Example.Home ', ''] });
+      expect((await configPromise).allowedHosts).toEqual(['music.example.home']);
+
+      const invalidPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: 'not-an-array' });
+      expect((await invalidPromise).allowedHosts).toEqual(['music.example.home']);
+
+      const resetPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: [] });
+      expect((await resetPromise).allowedHosts).toEqual([]);
     });
   });
 

@@ -247,6 +247,8 @@ Update instance configuration. Partial updates allowed — only fields present a
 }
 ```
 
+`allowedHosts` (v1.1) is an array of extra host names the server accepts in the `Host` header, for people who reach the box by a custom DNS name. It is validated: anything other than an array of strings is ignored; entries are trimmed and lowercased. See [Request origin checks](#request-origin-checks-v11).
+
 The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
 
 ### `setAutoconnect`
@@ -280,6 +282,15 @@ BabelPod stores instance configuration in `babelpod.config.json` alongside the s
 `airplay2Enabled` (default `true`, **file-only** — not settable via `setConfig` and not surfaced in any client) selects the AirPlay 2 path (HAP transient pairing + `SETUP` plist) for receivers whose mDNS `features` advertise transient pairing (bit 48: HomePods, Apple TVs). Everything else keeps the legacy RAOP path. HomePod software / tvOS 27 accept a RAOP session (every RTSP request `200 OK`) but never render its audio, so this is required for those receivers; set it to `false` in `babelpod.config.json` only to force RAOP everywhere while debugging.
 
 `defaultOutputVolumes` (v1.1) is a per-speaker default volume map (`{ outputId: 0–100 }`). When autoconnect brings up the default outputs, each speaker comes up at its own level here, falling back to `defaultVolume` for any default speaker without an entry — so the default setup keeps its balance instead of all speakers starting at one number. AirPlay outputs only; the server clamps/rounds values and drops malformed entries on save. Settable via `setConfig` (the web UI Settings shows a slider per default speaker).
+
+## Request origin checks (v1.1)
+
+Every HTTP request and Socket.IO handshake (polling and websocket) is checked, and refused with `403` (Socket.IO: `connect_error`) when:
+
+- the `Host` header is not an IPv4/IPv6 literal, `localhost`, any name ending in `.local` (case-insensitive, with or without port), the box's bare `<hostname>`, or an entry in config `allowedHosts` (default `[]`). A DNS-rebinding attacker's Host is their own domain, never `.local`, so this stops DNS rebinding. The `403` body is a plain-text message listing the accepted kinds of Host; it never echoes the request's Host.
+- an `Origin` header is present and is not `http(s)://` plus the same host and port as `Host` (including `null`). This stops cross-site WebSocket hijacking.
+
+A missing `Origin` is allowed (native apps don't send one). Behind a reverse proxy, pass the original `Host` through (or add the proxy's name to `allowedHosts`): `Origin` is compared to the `Host` the server sees. While the future provisioning setup mode (captive portal, see `docs/firmware-image.md`) is active, the `Host` check is skipped because the portal answers every name; the `Origin` check still applies. The same-origin web UI and the iOS app are unaffected. Denials are logged at warn level, at most once a minute per reason.
 
 ## Autoconnect
 
