@@ -413,3 +413,83 @@ describe('authMode in the config file', () => {
     expect(standardError).toContain('Fatal: could not read');
   });
 });
+
+describe('a corrupt config file with paired clients fails closed', () => {
+  const configPath = (directory) => path.join(directory, 'babelpod.config.json');
+
+  // Writes a config file that will be set aside as corrupt, and clients.json as given
+  function corruptDataDirectory(configText, clientsText) {
+    const directory = makeDataDirectory();
+    fs.writeFileSync(configPath(directory), configText);
+    if (clientsText !== undefined) fs.writeFileSync(path.join(directory, 'clients.json'), clientsText);
+    return directory;
+  }
+
+  function failClosedWarnings(output) {
+    return output.stderr.split('\n').filter((line) => line.includes('the config file was unusable'));
+  }
+
+  async function expectRequiredAcrossRestart(dataDirectory, pairedToken) {
+    let server = await startServer(dataDirectory);
+    try {
+      expect((await attemptConnection(server.port)).error.message).toBe('unauthorized');
+      if (pairedToken) {
+        const { state } = await attemptConnection(server.port, { auth: { token: pairedToken } });
+        expect(state.config.authMode).toBe('required');
+      }
+      expect(JSON.parse(fs.readFileSync(configPath(dataDirectory), 'utf8')).authMode).toBe('required');
+      const warnings = failClosedWarnings(server.output);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('Recovering from a lockout');
+      if (pairedToken) expect(server.output.stdout + server.output.stderr).not.toContain(pairedToken);
+    } finally {
+      await server.stop();
+    }
+    // The saved file now parses, so the second start reads "required" from it
+    server = await startServer(dataDirectory);
+    try {
+      expect((await attemptConnection(server.port)).error.message).toBe('unauthorized');
+      expect(failClosedWarnings(server.output)).toHaveLength(0);
+    } finally {
+      await server.stop();
+    }
+  }
+
+  test.each([
+    ['truncated JSON', '{"authMode": "required", "displayN'],
+    ['an array', '[]'],
+    ['a string', '"x"']
+  ])('config that is %s, with a paired client: required, saved, and still required after a restart', async (description, configText) => {
+    const dataDirectory = corruptDataDirectory(configText);
+    const store = createClientTokenStore({ directory: dataDirectory, logger: silentLogger });
+    const { token } = store.createClient('Test phone');
+    await expectRequiredAcrossRestart(dataDirectory, token);
+  });
+
+  test('corrupt config and corrupt clients.json: required, saved, and still required after a restart', async () => {
+    const dataDirectory = corruptDataDirectory('{"authMode": "requ', '{"clients": [{"id"');
+    await expectRequiredAcrossRestart(dataDirectory, null);
+    expect(fs.existsSync(path.join(dataDirectory, 'clients.json.corrupt'))).toBe(true);
+  });
+
+  test('corrupt config and a clients.json holding only malformed entries: required, saved, and still required after a restart', async () => {
+    const dataDirectory = corruptDataDirectory('{"authMode": "requ', JSON.stringify({ clients: [{ id: 'not-hex', label: 'Phone' }, { label: 42 }] }));
+    await expectRequiredAcrossRestart(dataDirectory, null);
+  });
+
+  test.each([
+    ['no clients.json', undefined],
+    ['a clients.json with no clients', '{"clients":[]}']
+  ])('corrupt config with %s stays off, as before', async (description, clientsText) => {
+    const dataDirectory = corruptDataDirectory('{"authMode": "requ', clientsText);
+    const server = await startServer(dataDirectory);
+    try {
+      const { state, error } = await attemptConnection(server.port);
+      expect(error).toBeUndefined();
+      expect(state.config.authMode).toBe('off');
+      expect(failClosedWarnings(server.output)).toHaveLength(0);
+    } finally {
+      await server.stop();
+    }
+  });
+});

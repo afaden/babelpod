@@ -437,6 +437,8 @@ If no paired client can connect to an existing install (for example the only pai
 - stop the service (`sudo systemctl stop babelpod`), set `"authMode": "off"` in `babelpod.config.json` (in `BABELPOD_DATA_DIR`, or the app directory when that is unset) or delete `clients.json` from the same directory (with no paired clients, a `required` box can only pair through the window below), then start it (`sudo systemctl start babelpod`). Stop it first: the server keeps the client list in memory and writes it back to `clients.json` when it shuts down, so a file deleted while it runs can be restored by a restart; or
 - open the pairing window with `sudo systemctl kill -s USR2 babelpod` and pair again within 2 minutes.
 
+**A corrupt config does not turn auth off.** If `babelpod.config.json` cannot be parsed or is not a JSON object, it is moved to `babelpod.config.json.corrupt` and defaults are used, but when the unit has paired clients (`clients.json` lists at least one, had entries dropped as malformed when it loaded, or was itself unusable and moved to `clients.json.corrupt`) `authMode` loads as `"required"`, is written to the new config file, and a warning points here; only a missing `clients.json` or one with an empty client list leaves it `"off"`. Recover with the first step above.
+
 **Accepted risk:** in `off` mode pairing is open, so any device on the LAN can pair and then, if it is the session owner, turn auth on and lock out every unpaired client. Anyone could already take control in `off` mode, and DIY installs have a shell to recover with the steps above. Firmware images stay `off` until the box's button and provisioning exist.
 
 ### Pairing: `POST /api/pair`
