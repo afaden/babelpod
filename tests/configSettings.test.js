@@ -6,6 +6,19 @@ const defaults = {
 };
 
 describe('configFromFile', () => {
+  test('reads authMode strictly: missing means off, anything but off or required fails closed', () => {
+    const warn = jest.fn();
+    expect(configFromFile({}, defaults, warn)).not.toHaveProperty('authMode');
+    expect(configFromFile({ authMode: 'off' }, defaults, warn)).toEqual({ authMode: 'off' });
+    expect(configFromFile({ authMode: 'required' }, defaults, warn)).toEqual({ authMode: 'required' });
+    expect(warn).not.toHaveBeenCalled();
+    for (const invalid of [null, false, 'OFF', 'none', 0, {}]) {
+      expect(configFromFile({ authMode: invalid }, defaults, warn)).toEqual({ authMode: 'required' });
+    }
+    expect(warn).toHaveBeenCalledTimes(6);
+    expect(warn.mock.calls[2][0]).toContain('"OFF"');
+  });
+
   test('keeps a finite pair without a dead band and warns once', () => {
     const warn = jest.fn();
     expect(configFromFile({ autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 }, defaults, warn))

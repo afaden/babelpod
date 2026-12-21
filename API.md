@@ -333,8 +333,11 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 | `defaultOutputVolumes` | any | kept as stored (only `setConfig` sanitises it) |
 | `allowedHosts` | array of strings | each invalid entry is dropped with its own warning and the valid ones are kept (no 32-entry cap; `_` is allowed); a value that is not an array becomes `[]` |
 | `autoOffSilenceThresholdDb`, `autoOffIdleEnabled`, `autoOffIdleMinutes` | strict, as in the previous version | invalid falls back to the default |
+| `authMode` | strict: exactly `"off"` or `"required"` (new, so no older value exists); a missing key means `"off"` | any other value (including `"Off"`, `null`, `false`) **fails closed** to `"required"`, with one warning naming the value |
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
+
+`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version. Then a client first pairs (`POST /api/pair`, also in a later version), and only a paired client that is the session owner can turn auth on. A tokenless connection can never turn it on. Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
 
 ### `setAutoconnect`
 
@@ -376,6 +379,17 @@ Every HTTP request and Socket.IO handshake (polling and websocket) is checked, a
 - an `Origin` header is present and is not `http(s)://` plus the same host and port as `Host` (including `null`). This stops cross-site WebSocket hijacking.
 
 A missing `Origin` is allowed (native apps don't send one). Behind a reverse proxy, pass the original `Host` through (or add the proxy's name to `allowedHosts`): `Origin` is compared to the `Host` the server sees. While the future provisioning setup mode (captive portal, see `docs/firmware-image.md`) is active, the `Host` check is skipped because the portal answers every name; the `Origin` check still applies. The same-origin web UI and the iOS app are unaffected. Denials are logged at warn level, at most once a minute per reason.
+
+## Authentication (v1.1)
+
+Design: `docs/auth-design.md`. `authMode` in `babelpod.config.json` (`"off"` or `"required"`, default `"off"`) is included in `config` and `state.config`, so clients can see it; it is not secret.
+
+- **`off`** (default): no token is needed; behaviour is unchanged. Clients that send a token are accepted as before (it is ignored).
+- **`required`**: every Socket.IO connection needs a paired client's token, checked after the [Origin and Host checks](#request-origin-checks-v11). The client sends it in the handshake auth payload, `io(url, { auth: { token } })` (Swift: `connect(withPayload: ["token": token])`), or the web UI's browser sends it as the cookie `babelpod_token`. When `auth.token` is present it is used on its own, even if invalid; the cookie is read only when there is no `auth.token`. A missing, unknown or revoked token, a non-string, an empty string, or one longer than **128 characters** (refused before it is hashed) gets `connect_error` with message `unauthorized` and no `state`. A cookie does not bypass the Origin check: a cross-origin handshake carrying a valid cookie is still refused by it. The server never logs a token; it logs the paired client's id and label.
+
+**Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). There are no other HTTP routes yet; state and control are only on the Socket.IO connection. `POST /api/pair` arrives in a later version.
+
+**Paired clients** are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
 
 ## Autoconnect
 

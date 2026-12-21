@@ -38,6 +38,8 @@ const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
+const { createClientTokenStore } = require('./lib/clientTokens');
+const { clientForHandshake } = require('./lib/clientAuthentication');
 
 // =======================
 // 1a) Log level
@@ -86,6 +88,10 @@ const DEFAULT_CONFIG = {
   // Extra Host names the server answers to, e.g. a custom DNS name. IP
   // addresses, localhost and this box's own name are always allowed.
   allowedHosts: [],
+  // 'off': anyone on the LAN may connect (subject to the Origin and Host
+  // checks). 'required': every Socket.IO connection needs a paired-client
+  // token. File-only for now; see docs/auth-design.md.
+  authMode: 'off',
   autoconnectEnabled: false,
   autoconnectThreshold: 0.01,
   // Turntable smart plug (Matter). Commission once by putting the plug in
@@ -197,6 +203,15 @@ function publicConfig() {
 
 loadConfig();
 
+// Paired-client tokens (clients.json), next to the config. Unreadable is fatal,
+// as for the config: running on an empty list would drop every pairing at the next save.
+let clientTokenStore;
+try {
+  clientTokenStore = createClientTokenStore({ directory: DATA_DIR, logger: log });
+} catch (error) {
+  exitBecauseConfigIsUnusable(error.message);
+}
+
 // =======================
 // 2) Basic server setup
 // =======================
@@ -222,6 +237,22 @@ app.use((request, response, next) => {
 });
 const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+});
+
+// Runs after the Origin and Host checks above. In 'required' mode a connection
+// needs a paired client's token (handshake auth.token or the babelpod_token
+// cookie); otherwise the client gets connect_error 'unauthorized'.
+const logUnauthorizedConnection = createRateLimitedLogger((reason) => log.warn(`Refused connection: ${reason}`));
+io.use((socket, next) => {
+  if (config.authMode !== 'required') return next();
+  const client = clientForHandshake(socket.handshake, clientTokenStore);
+  if (!client) {
+    logUnauthorizedConnection('unauthorized', 'missing or unknown client token');
+    return next(new Error('unauthorized'));
+  }
+  socket.data.clientId = client.id;
+  log.info(`Socket ${socket.id} authenticated as paired client "${client.label}" (${client.id})`);
+  next();
 });
 
 // Writes only these keys into the config file as it was loaded, so values that
@@ -1814,6 +1845,11 @@ process.on('unhandledRejection', (reason, promise) => {
 function shutdownGracefully() {
   console.log("\nShutting down gracefully...");
   inputGainSave.flush();
+  try {
+    clientTokenStore.flush();
+  } catch (error) {
+    console.error("Error saving paired clients:", error.message);
+  }
   cleanupCurrentInput();
   activeLocalOutputs.forEach(o => {
     try {
