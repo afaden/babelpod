@@ -1,0 +1,16 @@
+#!/bin/sh
+# Seeds /data/babelpod.config.json on first boot. Never overwrites an existing
+# config. Runs as the babelpod user (not root), so a symlink planted in /data
+# can only reach what that user can already write.
+set -eu
+
+config=/data/babelpod.config.json
+if [ -e "$config" ] || [ -L "$config" ]; then
+  exit 0
+fi
+
+temporary=$(mktemp /data/.babelpod.config.XXXXXX)
+printf '{\n  "autoOffIdleEnabled": true\n}\n' > "$temporary"
+# -n: never replace a config that appeared meanwhile
+mv -n "$temporary" "$config"
+rm -f "$temporary"

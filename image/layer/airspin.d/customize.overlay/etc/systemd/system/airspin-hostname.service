@@ -1,0 +1,14 @@
+[Unit]
+Description=Name this unit airspin-XXXX from its Pi serial
+DefaultDependencies=no
+After=local-fs.target
+Before=NetworkManager.service avahi-daemon.service network-pre.target sysinit.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/airspin-set-hostname
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,42 @@
+[Unit]
+Description=BabelPod audio streaming service
+Wants=network-online.target avahi-daemon.service
+After=network-online.target avahi-daemon.service sound.target
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=babelpod
+Group=babelpod
+SupplementaryGroups=audio
+
+WorkingDirectory=/opt/babelpod
+
+Environment=NODE_ENV=production
+Environment=LOG_LEVEL=info
+# Persistent state lives in /data (a separate partition in a later change)
+Environment=BABELPOD_DATA_DIR=/data
+
+# network-online.target is reached before Wi-Fi associates, and mDNS discovery
+# started without an address never recovers on its own. Wait up to 60s for a
+# global IPv4 address, then start regardless.
+ExecStartPre=/usr/local/sbin/airspin-seed-config
+ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 60 ]; do ip -4 -o addr show scope global | grep -q . && exit 0; i=$$((i+1)); sleep 1; done; echo "babelpod: no IPv4 address after 60s, starting anyway"; exit 0'
+
+ExecStart=/usr/local/bin/node --max-old-space-size=128 /opt/babelpod/index.js
+
+Restart=always
+RestartSec=5
+
+# Audio performance tuning
+Nice=-5
+IOSchedulingClass=realtime
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+
+StandardOutput=journal
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

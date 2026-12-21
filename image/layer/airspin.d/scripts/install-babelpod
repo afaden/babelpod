@@ -1,0 +1,65 @@
+#!/bin/bash
+# Installs Node and BabelPod into the root filesystem being built ($1), then
+# removes the build tools again. Runs as a mmdebstrap customize hook on a native
+# arm64 host, so the chroot executes natively.
+set -euo pipefail
+
+rootfs=$1
+source_directory=${IGconf_airspin_source:?airspin.source is not set}
+node_version=${IGconf_airspin_node_version}
+node_sha256=${IGconf_airspin_node_sha256}
+node_tarball="node-v${node_version}-linux-arm64.tar.xz"
+
+download_directory=$(mktemp -d)
+trap 'rm -r "$download_directory"' EXIT
+
+# Node: official tarball, pinned version, verified checksum
+curl --fail --silent --show-error --location --retry 3 \
+  --output "$download_directory/$node_tarball" \
+  "https://nodejs.org/dist/v${node_version}/${node_tarball}"
+echo "${node_sha256}  $download_directory/$node_tarball" | sha256sum --check --strict -
+mkdir -p "$rootfs/usr/local"
+tar --extract --xz --file "$download_directory/$node_tarball" \
+  --directory "$rootfs/usr/local" --strip-components=1 \
+  --exclude='*/CHANGELOG.md' --exclude='*/README.md' --exclude='*/LICENSE' \
+  --exclude='*/share/doc' --exclude='*/share/man'
+
+# BabelPod
+mkdir -p "$rootfs/opt/babelpod"
+tar --create --directory "$source_directory" index.js index.html package.json package-lock.json LICENSE.md lib \
+  | tar --extract --directory "$rootfs/opt/babelpod"
+
+# Service user, and the directory that holds persistent state
+chroot "$rootfs" adduser --system --group --home /opt/babelpod --no-create-home \
+  --gecos 'BabelPod' babelpod
+chroot "$rootfs" adduser babelpod audio
+mkdir -p "$rootfs/data"
+chroot "$rootfs" chown babelpod:babelpod /data
+# BabelPod still writes its config and .matter-storage beside index.js until it
+# honours BABELPOD_DATA_DIR, so the service user owns the directory (not its files)
+chroot "$rootfs" chown babelpod:babelpod /opt/babelpod
+
+# Production dependencies. The airtunes2 tarball's prebuilt addon may not match
+# this Node, in which case node-gyp compiles it here with the build tools.
+chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm ci --omit=dev --no-audit --no-fund'
+# Newer npm (11.x) does not run dependency install scripts until approved, and
+# airtunes2 (installed from a release tarball URL, which has no trusted identity
+# for `npm install-scripts approve`) needs its install script to put its native
+# addon in place. Run that one package's install script explicitly (not --all,
+# and not node-pty's). Its script tries the prebuilt addon, then compiles.
+# Node 24's headers need C++20 but the fork's binding.gyp pins C++17. Patch the
+# installed copy until the fork's Node 24 release (F2 item 2) fixes it upstream.
+binding_gyp="$rootfs/opt/babelpod/node_modules/airtunes2/binding.gyp"
+grep -q -- '-std=c++17' "$binding_gyp" || { echo "install-babelpod: -std=c++17 not found in $binding_gyp; the fork changed, review this patch" >&2; exit 1; }
+sed -i 's/-std=c++17/-std=c++20/' "$binding_gyp"
+chroot "$rootfs" sh -c 'cd /opt/babelpod/node_modules/airtunes2 && HOME=/root npm run install'
+test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node"
+
+# Drop the build tools: compilers, headers, npm and its caches
+chroot "$rootfs" apt-mark auto g++ make python3 git
+chroot "$rootfs" apt-get autoremove --purge --yes
+chroot "$rootfs" apt-get clean
+cd "$rootfs"
+rm -rf root/.npm root/.cache usr/local/include \
+  usr/local/lib/node_modules/npm usr/local/lib/node_modules/corepack \
+  usr/local/bin/npm usr/local/bin/npx usr/local/bin/corepack

@@ -1,0 +1,1 @@
+cfg80211.ieee80211_regdom=US -console=serial* -console=ttyAMA* -console=ttyS*

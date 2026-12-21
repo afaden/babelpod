@@ -1,0 +1,82 @@
+# METABEGIN
+# X-Env-Layer-Name: airspin-base
+# X-Env-Layer-Category: suite
+# X-Env-Layer-Desc: AirSpin system: Debian trixie arm64 with NetworkManager, avahi,
+#  ALSA utilities, Node and BabelPod. No SSH, no cloud-init, no compilers.
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: debian-trixie-arm64-multi,
+#  rpi-debian-trixie,
+#  rpi-essential-base,
+#  rpi-misc-skel,
+#  systemd-min,
+#  network-manager,
+#  systemd-timesyncd,
+#  wireless-regulatory,
+#  ca-certificates
+#
+# X-Env-VarPrefix: airspin
+#
+# X-Env-Var-assetdir: ${DIRECTORY}
+# X-Env-Var-assetdir-Desc: Directory holding this layer's install scripts
+# X-Env-Var-assetdir-Required: n
+# X-Env-Var-assetdir-Valid: string
+# X-Env-Var-assetdir-Set: y
+#
+# X-Env-Var-source:
+# X-Env-Var-source-Desc: BabelPod repository checkout to install into /opt/babelpod
+# X-Env-Var-source-Required: n
+# X-Env-Var-source-Valid: string-or-empty
+# X-Env-Var-source-Set: n
+#
+# X-Env-Var-version: dev
+# X-Env-Var-version-Desc: Firmware version written to /etc/airspin-version
+# X-Env-Var-version-Required: n
+# X-Env-Var-version-Valid: string
+# X-Env-Var-version-Set: y
+#
+# X-Env-Var-node_version: 24.24.0
+# X-Env-Var-node_version-Desc: Node.js release installed to /usr/local
+# X-Env-Var-node_version-Required: n
+# X-Env-Var-node_version-Valid: string
+# X-Env-Var-node_version-Set: y
+#
+# X-Env-Var-node_sha256: 1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+# X-Env-Var-node_sha256-Desc: SHA-256 of node-v<node_version>-linux-arm64.tar.xz
+#  from https://nodejs.org/dist/v<node_version>/SHASUMS256.txt
+# X-Env-Var-node_sha256-Required: n
+# X-Env-Var-node_sha256-Valid: string
+# X-Env-Var-node_sha256-Set: y
+# METAEND
+---
+mmdebstrap:
+  packages:
+    - alsa-utils
+    - avahi-daemon
+    - e2fsprogs
+    - iproute2
+    - wpasupplicant
+    # Build-time only. The install script marks them automatic and autoremoves
+    # them, so the final image carries no compilers.
+    - g++
+    - make
+    - python3
+    - git
+  customize-hooks:
+    - ${IGconf_airspin_assetdir}/airspin.d/scripts/install-babelpod "$1"
+    - $BDEBSTRAP_HOOKS/enable-units "$1" babelpod avahi-daemon airspin-hostname
+    # Boot-time budget: nothing here may run on a device with no apt access,
+    # no modem, no cloud, and a root that is never fsck'd.
+    - |-
+      for unit in apt-daily.timer apt-daily.service apt-daily-upgrade.timer apt-daily-upgrade.service \
+        e2scrub_all.timer e2scrub_all.service e2scrub_reap.service man-db.timer man-db.service \
+        ModemManager.service cloud-init.target cloud-init-main.service cloud-final.service \
+        ssh.service ssh.socket sshd.service; do
+        ln -sf /dev/null "$1/etc/systemd/system/$unit"
+      done
+    - echo "${IGconf_airspin_version}" > $1/etc/airspin-version
+    # The default account stays so rpi-image-gen's layers are happy, but nobody can
+    # log in as it: password locked (no sudo), no shell, no SSH. No console
+    # autologin is configured, and the serial login prompt is masked.
+    - chroot "$1" passwd --lock "${IGconf_device_user1}"
+    - chroot "$1" usermod --shell /usr/sbin/nologin "${IGconf_device_user1}"
+    - ln -sf /dev/null "$1/etc/systemd/system/serial-getty@.service"
