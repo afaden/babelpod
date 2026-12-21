@@ -20,7 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
-const { babelpodTxtRecord, updateAdvertisedTxtRecord } = require('./lib/babelpodAdvertisement');
+const { babelpodTxtRecord, updateAdvertisedTxtRecord, renameAdvertisement } = require('./lib/babelpodAdvertisement');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { createLogger, logRedacted, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
@@ -1360,11 +1360,12 @@ discoveryWatchdog.start();
 
 // ============ Advertise BabelPod service
 let advertise = null;
+const advertisedName = () => config.displayName || hostname().replace('.local', '');
 function advertiseService() {
   try {
     const p = Number(process.env.BABEL_PORT || 3000);
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
-      name: config.displayName || hostname().replace('.local', ''),
+      name: advertisedName(),
       txt: babelpodTxtRecord({ unitId, authMode: config.authMode })
     });
     log.debug("Advertising BabelPod service:", advertise);
@@ -1373,13 +1374,14 @@ function advertiseService() {
     console.log("Error advertising BabelPod service:", err);
   }
 }
-function restartAdvertisement() {
+// Renames the running advertisement rather than stopping it and starting another
+// (see lib/babelpodAdvertisement.js); starts one if none is running.
+function renameAdvertisedService() {
   try {
-    if (advertise) advertise.stop();
+    if (!renameAdvertisement(advertise, advertisedName())) advertiseService();
   } catch (err) {
-    console.error("Error stopping advertisement:", err);
+    log.error("Error renaming the advertisement:", err);
   }
-  advertiseService();
 }
 // Changes only the TXT record of the running advertisement (see lib/babelpodAdvertisement.js).
 function updateAdvertisementTxtRecord() {
@@ -1798,11 +1800,8 @@ io.on('connection', socket => {
     }
     updateAutoOffArming();
 
-    if (config.displayName !== oldDisplayName) {
-      restartAdvertisement();
-    } else if (config.authMode !== oldAuthMode) {
-      updateAdvertisementTxtRecord();
-    }
+    if (config.displayName !== oldDisplayName) renameAdvertisedService();
+    if (config.authMode !== oldAuthMode) updateAdvertisementTxtRecord();
 
     io.emit('status', { message: 'Settings saved' });
 

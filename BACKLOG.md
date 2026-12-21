@@ -1,9 +1,5 @@
 # Backlog
 
-## Duplicate `_babelpod._tcp` advertisement after a display-name change
-
-`restartAdvertisement()` stops the mdns-js advertisement and starts a new one when `displayName` changes. In mdns-js 1.0.3 a stopped advertisement keeps answering queries, and its goodbye closes the shared sockets asynchronously, so the old and new records are both advertised until the process restarts. Fix by updating the running advertisement in place, as `lib/babelpodAdvertisement.js` does for the TXT record, or by replacing mdns-js. Found while adding the `auth` TXT key (PR #82).
-
 ## Test turntable plug commissioning from scratch (real hardware)
 
 In-app plug setup (`setupTurntablePlug`, PR #26) is deployed, but only the **boot-reconnect** path (`init`→`connect` to the already-commissioned plug) and the runtime-engagement of matter.js (commissioning begins, fails cleanly on a bad code) have been verified on hardware. A **full from-scratch commission via the in-app flow has not been exercised on a real plug** — doing so requires decommissioning the current plug (stop service, clear `.matter-storage/`, then commission a fresh plug in pairing mode through the web UI Settings form). Verify this end-to-end before relying on the in-app path to onboard a new plug.
