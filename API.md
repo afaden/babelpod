@@ -364,7 +364,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 | `autoconnectThreshold` | `0` | `0.002` (what the old `\|\| 0.002` fallback gave); above 1 clamps to 1; negative falls back to the default |
 | `autoOffSilenceMinutes` | any finite positive number (0.5 stays 30 s, 1.5 stays 1.5 min, 300 stays 300 min) | kept as stored, no rounding or capping; `0`, a negative or a non-numeric value gives the default 20, as `\|\| 20` did |
 | `autoOffNoiseFloorDb` | any finite number, including the old UI's −90…0 | kept as stored |
-| `autoOffNoiseFloorDb` / `autoOffSilenceThresholdDb` pair | a floor within 3 dB of, or above, the threshold | kept as stored (silence auto-off then never fires), with one warning to fix it the next time these are edited. The pair is checked with the file's own values merged over the defaults |
+| `autoOffNoiseFloorDb` / `autoOffSilenceThresholdDb` pair | a floor within 3 dB of, or above, the threshold | kept as stored (the dead band is then narrow, and with the floor at or above the threshold silence auto-off never fires), with one warning to fix it the next time these are edited. The pair is checked with the file's own values merged over the defaults |
 | `displayName` | any string | truncated to 64 characters (code points, so an emoji is never split) |
 | `defaultInputId`, `defaultOutputIds` | any string / array of strings | kept (no length caps); non-string entries dropped |
 | `defaultOutputVolumes` | any | kept as stored (only `setConfig` sanitises it) |

@@ -531,7 +531,7 @@ describe('Web UI — settings ranges match the server', () => {
     expect(field('autoOffPairNotice').style.display).toBe('none');
     fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 });
     expect(field('autoOffPairNotice').style.display).toBe('');
-    expect(field('autoOffPairNotice').textContent).toContain('Silence auto-off will not fire until the noise floor is at least 3 dB below the threshold');
+    expect(field('autoOffPairNotice').textContent).toContain('Silence auto-off may not fire until the noise floor is at least 3 dB below the threshold');
     fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -53 });
     expect(field('autoOffPairNotice').style.display).toBe('none');
   });

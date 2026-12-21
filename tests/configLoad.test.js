@@ -108,7 +108,7 @@ describe('config loading validation', () => {
     const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55 });
     expect(config.autoOffSilenceThresholdDb).toBe(-55);
     expect(config.autoOffNoiseFloorDb).toBe(-55);
-    expect(config.standardError.match(/silence auto-off will not fire/g)).toHaveLength(1);
+    expect(config.standardError.match(/silence auto-off may not fire/g)).toHaveLength(1);
     const oldUiFloor = await loadedConfigFor({ autoOffNoiseFloorDb: -10 });
     expect(oldUiFloor.autoOffNoiseFloorDb).toBe(-10);
   });
