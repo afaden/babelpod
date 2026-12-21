@@ -274,6 +274,8 @@ The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. 
 
 Invalid values are **rejected, never clamped**: that key is ignored and the previous value is kept; other valid keys in the same payload still apply. "Number" means a finite JSON number (no strings, `null`, `NaN`). Clients should enforce the same ranges before sending.
 
+**Rejection feedback.** When a payload has one or more rejected keys, the sending socket (only) receives a single `serverError` whose `message` names each rejected setting and its rule, e.g. `Noise floor must be from −90 to −30 dB and at least 3 dB below the silence threshold; not saved.` (several keys: `Not saved: <rule>; <rule>.`). Valid keys in the same payload are still saved and broadcast as usual. The `serverError` is sent even when other keys applied (the usual `status` `Settings saved` still follows), so clients must show it in addition to the success status. If nothing in the payload could be saved, nothing is written and no `status` is sent; only the sender receives a `config` event with the stored values so its controls snap back, and other clients receive nothing.
+
 | Key | Rule |
 | --- | --- |
 | `displayName` | string, at most 64 characters (empty allowed) |
@@ -469,5 +471,5 @@ A software preamp on the capture stream, for sources that are too quiet (a line-
 - **Capability by presence.** Servers with the feature include a numeric `inputGainDb` in `state` (and in `config`). Clients show the gain slider and meter only when it is present.
 - **Range and default.** 0 to +42 dB, default 0 dB (unity: audio passes through untouched). Samples are multiplied and hard-clipped at the 16-bit rails, so too much gain distorts; the meter reads `0` dBFS at clipping.
 - **Events.** `setInputGain {db}` (client→server, owner-only, non-numbers ignored, clamped to 0–42, rounded to 0.1 dB) → `inputGain {db}` broadcast to all clients, including the sender (use echo detection, like `volume`). `inputLevel {peakDb, rmsDb}` (server→client) is the meter, see above. Clients should treat a missing `inputLevel` stream as "no audio" and let the meter fall to empty.
-- **Persistence.** `inputGainDb` is saved to `babelpod.config.json` (it is a setting, not a live level) and applies at server start. It is also visible in the `config` event. It is not an accepted field of `setConfig`; use `setInputGain`.
+- **Persistence.** `inputGainDb` is saved to `babelpod.config.json` (it is a setting, not a live level) and applies at server start. It is also visible in the `config` event. It is not an accepted field of `setConfig`; use `setInputGain`. If the debounced write fails, all clients receive `serverError` `Input gain could not be saved.` (the gain stays applied until restart).
 - **Where gain is applied.** After the RMS monitor, before the output fan-out, so every output (AirPlay and local) hears the boosted audio. `rmsLevel`, autoconnect, and silence auto-off still measure the **raw, pre-gain** signal, so their dBFS thresholds are unaffected by the gain setting. `inputLevel` is post-gain by design: it shows what the outputs receive.

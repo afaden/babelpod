@@ -565,6 +565,105 @@ describe('Socket.IO API Contract', () => {
     });
   });
 
+  describe('Rejected setConfig values', () => {
+    // Everything the socket receives for one event we care about, within a short window
+    const collectEvents = (socket, eventNames) => {
+      const received = [];
+      for (const eventName of eventNames) socket.on(eventName, (data) => received.push({ eventName, data }));
+      return received;
+    };
+
+    const NOISE_FLOOR_MESSAGE =
+      'Noise floor must be from \u221290 to \u221230 dB and at least 3 dB below the silence threshold; not saved.';
+
+    test('one bad key sends the sender one serverError naming it, plus config', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const errorPromise = waitForEvent(client, 'serverError');
+      const configPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { autoOffNoiseFloorDb: -20 });
+      expect((await errorPromise).message).toBe(NOISE_FLOOR_MESSAGE);
+      expect((await configPromise).autoOffNoiseFloorDb).not.toBe(-20);
+    });
+
+    test('several bad keys produce one message listing each; valid keys still save', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const received = collectEvents(client, ['serverError', 'config']);
+      client.emit('setConfig', { defaultVolume: 150, autoOffIdleMinutes: 5, autoconnectEnabled: false });
+      await sleep(300);
+      const errors = received.filter((event) => event.eventName === 'serverError');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].data.message).toBe(
+        'Not saved: Default volume must be from 0 to 100; Idle minutes must be a whole number from 15 to 240.'
+      );
+      const config = received.filter((event) => event.eventName === 'config').pop().data;
+      expect(config.autoconnectEnabled).toBe(false);
+      expect(config.defaultVolume).not.toBe(150);
+      client.emit('setConfig', { autoconnectEnabled: true });
+      await sleep(100);
+    });
+
+    test('a broken noise floor / threshold pair names both settings', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const errorPromise = waitForEvent(client, 'serverError');
+      client.emit('setConfig', { autoOffSilenceThresholdDb: -60, autoOffNoiseFloorDb: -58 });
+      const { message } = await errorPromise;
+      expect(message).toContain('Silence threshold must be from \u221290 to \u221220 dB and at least 3 dB above the noise floor');
+      expect(message).toContain(NOISE_FLOOR_MESSAGE.replace('; not saved.', ''));
+    });
+
+    test('an all-rejected payload reaches only the sender, with error and config', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const observer = await connectClient();
+      await waitForEvent(observer, 'state');
+      const senderEvents = collectEvents(client, ['serverError', 'config', 'status']);
+      const observerEvents = collectEvents(observer, ['serverError', 'config', 'status']);
+      try {
+        client.emit('setConfig', { autoOffNoiseFloorDb: -20, defaultVolume: -1 });
+        await sleep(300);
+        expect(senderEvents.map((event) => event.eventName).sort()).toEqual(['config', 'serverError']);
+        expect(observerEvents).toEqual([]);
+      } finally {
+        observer.disconnect();
+      }
+    });
+
+    test('a rejected pair is reported even when other keys in the payload saved', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const received = collectEvents(client, ['serverError', 'status', 'config']);
+      const statusPromise = waitForEvent(client, 'status', 5000);
+      client.emit('setConfig', { defaultVolume: 62, autoOffSilenceThresholdDb: -60, autoOffNoiseFloorDb: -58 });
+      await statusPromise;
+      await sleep(100);
+      const errors = received.filter((event) => event.eventName === 'serverError');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].data.message).toMatch(/^Not saved: Silence threshold must be .*; Noise floor must be .*\.$/);
+      expect(received.some((event) => event.eventName === 'status' && event.data.message === 'Settings saved')).toBe(true);
+      expect(received.filter((event) => event.eventName === 'config').pop().data.defaultVolume).toBe(62);
+    });
+
+    test('a rejected allowedHosts value is reported', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const errorPromise = waitForEvent(client, 'serverError');
+      client.emit('setConfig', { allowedHosts: 'not-an-array' });
+      expect((await errorPromise).message).toBe('Allowed hosts must be a list of at most 32 valid host names; not saved.');
+    });
+
+    test('a fully valid payload sends no serverError', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const received = collectEvents(client, ['serverError']);
+      client.emit('setConfig', { defaultVolume: 61 });
+      await sleep(300);
+      expect(received).toEqual([]);
+    });
+  });
+
   describe('Idle auto-off config', () => {
     test('state.config carries both idle settings', async () => {
       client = await connectClient();
@@ -948,6 +1047,24 @@ describe('BABELPOD_DATA_DIR', () => {
     const reconnected = await waitForEvent(second, 'state');
     expect(reconnected.config.defaultVolume).toBe(originalVolume);
     second.disconnect();
+    socket.disconnect();
+    await server.stop();
+  }, 20000);
+
+  unlessRoot('a failed input gain save sends a serverError', async () => {
+    const dataDirectory = makeRoot();
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    const socket = await connectClient({}, TEST_PORT + 1);
+    await becomeOwner(socket);
+    fs.chmodSync(dataDirectory, 0o500);
+    try {
+      const errorPromise = waitForEvent(socket, 'serverError', 4000);
+      socket.emit('setInputGain', { db: 6 });
+      expect((await errorPromise).message).toBe('Input gain could not be saved.');
+    } finally {
+      fs.chmodSync(dataDirectory, 0o700);
+    }
     socket.disconnect();
     await server.stop();
   }, 20000);
