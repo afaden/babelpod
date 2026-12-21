@@ -44,6 +44,8 @@ The server lives in `index.js` (~1700 lines). Pure or hardware-free helpers live
 - `dataDirectory.js`, `atomicWrite.js`, `debouncedSave.js` — config and data persistence
 - `configSettings.js` — `setConfig` validation, lenient loading of the config file, and the rejection messages
 - `discoveryWatchdog.js`, `retry.js` — discovery restarts and retry backoff
+- `clientTokens.js` — paired-client store (`clients.json`, token hashes only); `clientAuthentication.js` — token from a handshake, paired-client checks; `pairingWindow.js`, `rateLimiter.js`, `pairingRoute.js` — `POST /api/pair`
+- `babelpodAdvertisement.js` — the `_babelpod._tcp` TXT record and its in-place update
 
 The web UI is a single file (`index.html`). `image/` builds the AirSpin firmware image; design docs are in `docs/` (`firmware-image.md`, `auth-design.md`, `airplay-pairing-and-timing.md`, `baselines.md`).
 
@@ -51,6 +53,8 @@ The web UI is a single file (`index.html`). `image/` builds the AirSpin firmware
 
 - **Data directory:** `BABELPOD_DATA_DIR` holds `babelpod.config.json` and `.matter-storage/`; unset means the app directory. Files are written atomically (temp file, fsync, rename, owner-only permissions). A config that fails to parse is moved to `babelpod.config.json.corrupt` and defaults are used; a config that cannot be read or moved is fatal (the process exits rather than overwrite it).
 - **Request checks:** HTTP and Socket.IO requests are rejected unless `Host` is an IP literal, `localhost`, a `.local` name, the box's own hostname, or in the `allowedHosts` config array; `Origin`, when present, must match `Host`. See `API.md` § "Request origin checks".
+- **Authentication (default off):** `authMode` is `off` or `required`. In `required` mode every Socket.IO connection needs a paired client's token (handshake `auth.token`, or the web UI's HttpOnly `babelpod_token` cookie), checked after the Origin and Host checks. A client gets a token from `POST /api/pair`: always open in `off` mode (still rate-limited to 5 a minute and capped at 32 clients), and in `required` mode only while the pairing window is open (2 minutes, one token per opening; `SIGUSR2` opens it until the box has a button). Only a session owner that is a paired client right now can change `authMode`; a connection opened before pairing stays unpaired until it reconnects. `clients.json` holds token hashes only; a token or hash is never logged or sent in `state`. An invalid `authMode` in the config file means `required`. The firmware image stays `off` until the button and provisioning token exist. See `API.md` § "Authentication" (including lockout recovery) and `docs/auth-design.md`.
+- **Auth changes need both clients:** the web UI has no `authMode` toggle until the iOS app ships pairing; do not add one before then. The `auth` TXT key is a hint, and clients must still handle `connect_error` `unauthorized`.
 - **Unit id:** `unitId` is the first 16 hex digits of the SHA-256 of the Pi serial (random on machines without one), persisted in the config. It is an identifier broadcast on the LAN, not a secret; never authenticate with it. Default display name on a stock hostname is `AirSpin-XXXX`.
 - **Inputs:** Bluetooth input and `bluetoothctl` were removed; inputs are ALSA devices. Software input gain (0 to +42 dB, default 0) applies to the capture stream.
 - **Auto-off:** silence auto-off and the idle limit both default to off (`autoOffEnabled`, `autoOffIdleEnabled`), so upgrading never adds a power cut.
