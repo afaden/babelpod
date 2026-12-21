@@ -22,7 +22,7 @@ The server runs on a **Raspberry Pi Zero 2 W** (ARM64, 512MB RAM, Debian/Trixie)
 - **Syntax check:** `node -c index.js`
 - **Stale-lockfile check (CI):** `npm install --package-lock-only --ignore-scripts --no-audit --no-fund && git diff --exit-code package-lock.json` (npm ci ignores lock entries package.json no longer uses)
 - **Firmware image (arm64 Debian/Ubuntu host, sudo, ~15 GB):** `image/build.sh <version>` then `sudo image/smoke-test.sh image/work/airspin-<version>.img.xz`; see `image/README.md`. CI (`.github/workflows/image.yml`) runs it only for changes under `image/`.
-- **Streaming test (CI, no hardware):** `.github/workflows/streaming.yml` runs on every PR. It streams a stereo tone from the real server to a shairport-sync container and checks level, frequency, per-channel purity and gaps for AirPlay 1. AirPlay 2 is handshake-only (shairport-sync refuses NTP-timed AirPlay 2 audio), so it says nothing about HomePod or Apple TV behaviour. To run it locally, start a receiver container as the workflow does, then `node tests/streaming/run.js` with the `STREAMING_*` variables documented at the top of that file (`STREAMING_STOP_CONTAINER=1` removes the container afterwards). Issues #58 and #59 are worked around there, marked `TODO(#N)`.
+- **Streaming test (CI, no hardware):** `.github/workflows/streaming.yml` runs on every PR. It streams a stereo tone from the real server to a shairport-sync container and checks level, frequency, per-channel purity and gaps for AirPlay 1. AirPlay 2 is handshake-only (shairport-sync refuses NTP-timed AirPlay 2 audio), so it says nothing about HomePod or Apple TV behaviour. To run it locally, start a receiver container as the workflow does, then `node tests/streaming/run.js` with the `STREAMING_*` variables documented at the top of that file (`STREAMING_STOP_CONTAINER=1` removes the container afterwards).
 - **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning), `BABELPOD_DATA_DIR=/path` (where `babelpod.config.json` and `.matter-storage` live; default: the app directory), `LOG_LEVEL=debug|info|warn|error` (default `info`; also sets the matter.js log level)
 
 ## Deployment
@@ -39,6 +39,7 @@ The server lives in `index.js` (~1700 lines). Pure or hardware-free helpers live
 - `plugController.js` — Matter smart plug control (matter.js is lazy-loaded inside `start()` so unconfigured servers never pay its memory cost); `plugSetup.js` — in-app plug commissioning flow
 - `inputGain.js` — software input gain and level meter
 - `unitIdentity.js` — unit id and default names; `requestOrigin.js` — Host/Origin checks
+- `airplayFailures.js` — pairing and refusal messages, failed-output marks; `airplayVolume.js` — applies volume once a session accepts it; `airplaySessionRestart.js` — waits for a reachable address and restarts sessions that never became ready
 - `dataDirectory.js`, `atomicWrite.js`, `debouncedSave.js` — config and data persistence
 - `discoveryWatchdog.js`, `retry.js` — discovery restarts and retry backoff
 
