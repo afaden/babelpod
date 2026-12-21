@@ -127,7 +127,8 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
-// Set when the config file existed but was not a JSON object, and was set aside
+// Set when the config file was not a JSON object and was set aside, or is missing
+// while an earlier one set aside is still there (saving "required" then failed)
 let configWasSetAside = false;
 // The file as the user wrote it. Startup saves add keys to this, never the in-memory fallbacks.
 let configFileContents = {};
@@ -174,6 +175,7 @@ function loadConfig() {
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
+      configWasSetAside = fs.existsSync(`${CONFIG_PATH}.corrupt`);
     } else if (error instanceof SyntaxError) {
       console.error("Error parsing config file, using defaults:", error.message);
       // Keep the unreadable file (one copy) so the next save can't destroy it
@@ -319,10 +321,11 @@ function persistConfigKeys(additions) {
 // A config set aside as corrupt would otherwise come back as authMode 'off', and
 // the saves below would make that stick. If clients were ever paired (some are,
 // or clients.json was corrupt or had entries dropped), auth was probably on:
-// fail closed and save it.
+// fail closed and save it. The .corrupt file is never removed here, so if this
+// save fails the next start, finding no config beside it, fails closed again.
 if (configWasSetAside && (clientTokenStore.listClients().length > 0 || clientTokenStore.foundUnusableClients())) {
   config.authMode = 'required';
-  log.warn('authMode is "required": the config file was unusable and this unit has had paired clients. To turn it off, see API.md, "Recovering from a lockout": stop the service, set "authMode": "off" in babelpod.config.json or delete clients.json, then start it.');
+  log.warn(`authMode is "required": the config file was unusable (set aside as ${path.basename(CONFIG_PATH)}.corrupt) and this unit has had paired clients. To turn it off, see API.md, "Recovering from a lockout": stop the service, set "authMode": "off" in babelpod.config.json or delete clients.json, then start it.`);
   persistConfigKeys({ authMode: 'required' });
 }
 

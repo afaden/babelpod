@@ -38,10 +38,10 @@ function findFreePort() {
   });
 }
 
-async function startServer(dataDirectory) {
+async function startServer(dataDirectory, extraEnvironment = {}) {
   const port = await findFreePort();
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory, ...extraEnvironment },
     stdio: ['pipe', 'pipe', 'pipe']
   });
   const output = { stdout: '', stderr: '' };
@@ -475,6 +475,52 @@ describe('a corrupt config file with paired clients fails closed', () => {
   test('corrupt config and a clients.json holding only malformed entries: required, saved, and still required after a restart', async () => {
     const dataDirectory = corruptDataDirectory('{"authMode": "requ', JSON.stringify({ clients: [{ id: 'not-hex', label: 'Phone' }, { label: 42 }] }));
     await expectRequiredAcrossRestart(dataDirectory, null);
+  });
+
+  test('saving "required" fails after the corrupt config is set aside: the next start, with no config, is still required', async () => {
+    const dataDirectory = corruptDataDirectory('{"authMode": "requ');
+    const store = createClientTokenStore({ directory: dataDirectory, logger: silentLogger });
+    const { token } = store.createClient('Test phone');
+    const failConfigWrites = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${path.join(__dirname, 'helpers', 'failConfigWrites.js')}` };
+    let server = await startServer(dataDirectory, failConfigWrites);
+    try {
+      expect((await attemptConnection(server.port)).error.message).toBe('unauthorized');
+      expect(server.output.stderr).toContain('Error saving config: ENOSPC');
+      expect(fs.existsSync(configPath(dataDirectory))).toBe(false);
+      expect(fs.existsSync(`${configPath(dataDirectory)}.corrupt`)).toBe(true);
+    } finally {
+      await server.stop();
+    }
+    server = await startServer(dataDirectory);
+    try {
+      expect((await attemptConnection(server.port)).error.message).toBe('unauthorized');
+      const { state } = await attemptConnection(server.port, { auth: { token } });
+      expect(state.config.authMode).toBe('required');
+      const warnings = failClosedWarnings(server.output);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('babelpod.config.json.corrupt');
+      expect(JSON.parse(fs.readFileSync(configPath(dataDirectory), 'utf8')).authMode).toBe('required');
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test.each([
+    ['a set-aside config and no clients', true, false],
+    ['paired clients and no set-aside config', false, true]
+  ])('no config file with %s stays off', async (description, hasCorruptConfig, hasClients) => {
+    const dataDirectory = makeDataDirectory();
+    if (hasCorruptConfig) fs.writeFileSync(`${configPath(dataDirectory)}.corrupt`, '{"authMode": "requ');
+    if (hasClients) createClientTokenStore({ directory: dataDirectory, logger: silentLogger }).createClient('Test phone');
+    const server = await startServer(dataDirectory);
+    try {
+      const { state, error } = await attemptConnection(server.port);
+      expect(error).toBeUndefined();
+      expect(state.config.authMode).toBe('off');
+      expect(failClosedWarnings(server.output)).toHaveLength(0);
+    } finally {
+      await server.stop();
+    }
   });
 
   test.each([
