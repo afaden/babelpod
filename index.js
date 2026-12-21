@@ -23,7 +23,9 @@ const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
-const { SilenceAutoOff } = require('./lib/turntable');
+const {
+  SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
+} = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
@@ -100,7 +102,12 @@ const DEFAULT_CONFIG = {
   autoOffEnabled: false,
   autoOffSilenceThresholdDb: -43,
   autoOffNoiseFloorDb: -62,
-  autoOffSilenceMinutes: 20
+  autoOffSilenceMinutes: 20,
+  // Idle limit: cut the plug when nothing above the threshold has played for
+  // this long, even if the line is dead quiet (a powered-but-stopped turntable
+  // reads like an unpowered one, so the dead-band rule above never sees it).
+  autoOffIdleEnabled: false,
+  autoOffIdleMinutes: 30
 };
 
 let config = { ...DEFAULT_CONFIG };
@@ -134,6 +141,13 @@ function loadConfig() {
     const clean = {};
     for (const key of Object.keys(DEFAULT_CONFIG)) {
       if (key in parsed) clean[key] = parsed[key];
+    }
+    // Hand-edited values the server would reject over the socket fall back to defaults
+    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
+      if (key in clean && !(key in validAutoOffSettings(clean))) {
+        console.warn(`Ignoring invalid ${key} in config file (${JSON.stringify(clean[key])}); using default ${DEFAULT_CONFIG[key]}`);
+        delete clean[key];
+      }
     }
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
@@ -539,7 +553,10 @@ function setAutoconnectState(newState) {
 // Hook RMS readings into autoconnect state machine and silence auto-off
 function wireRmsMonitor() {
   rmsMonitor.on('rms', tickAutoconnect);
-  rmsMonitor.on('rms', rms => silenceAutoOff.handleRms(rms));
+  rmsMonitor.on('rms', rms => {
+    silenceAutoOff.handleRms(rms);
+    idleAutoOff.handleRms(rms);
+  });
 }
 wireRmsMonitor();
 
@@ -560,11 +577,24 @@ function plugIsConfigured() {
   return !!plugController && plugController.isCommissioned();
 }
 
+// Readings arrive ~5-10 times a second. A longer gap means arecord stalled
+// (the input watchdog restarts the service after 30 s); a stall is not
+// evidence the turntable is idle, so the auto-off windows restart after one.
+const RMS_STALL_GAP_MS = 5000;
+
 const silenceAutoOff = new SilenceAutoOff({
   thresholdDb: config.autoOffSilenceThresholdDb,
   noiseFloorDb: config.autoOffNoiseFloorDb,
   durationMs: (config.autoOffSilenceMinutes || 20) * 60 * 1000,
+  maxGapMs: RMS_STALL_GAP_MS,
   onTrigger: handleAutoOffTrigger
+});
+
+const idleAutoOff = new IdleAutoOff({
+  thresholdDb: config.autoOffSilenceThresholdDb,
+  durationMs: config.autoOffIdleMinutes * 60 * 1000,
+  maxGapMs: RMS_STALL_GAP_MS,
+  onTrigger: () => handleIdleAutoOffTrigger()
 });
 
 function buildTurntablePowerPayload() {
@@ -588,6 +618,18 @@ function updateAutoOffArming() {
     currentInput !== 'void' && plugController.isOn;
   if (armed !== silenceAutoOff.armed) log.info(`[auto-off] ${armed ? 'armed' : 'disarmed'}`);
   silenceAutoOff.setArmed(armed);
+
+  idleAutoOff.configure({
+    thresholdDb: config.autoOffSilenceThresholdDb,
+    durationMs: config.autoOffIdleMinutes * 60 * 1000
+  });
+  // The idle timer starts when the plug is first learned to be on (and
+  // reachable), which at startup is when the plug connects.
+  const idleActive = idleLimitShouldBeActive({
+    armed, idleEnabled: config.autoOffIdleEnabled, plugReachable: plugController?.isReachable
+  });
+  if (idleActive !== idleAutoOff.active) log.info(`[auto-off] idle limit ${idleActive ? 'armed' : 'disarmed'}`);
+  idleAutoOff.setActive(idleActive);
 }
 
 // Returns whether the plug really went off; false makes the detector try again
@@ -603,6 +645,14 @@ async function handleAutoOffTrigger() {
   io.emit('status', { message: `Turntable powered off after ${minutes} min of silence` });
   return true;
 }
+
+const handleIdleAutoOffTrigger = createIdleAutoOffTrigger({
+  getMinutes: () => config.autoOffIdleMinutes,
+  applyPower: applyTurntablePower,
+  isPlugOn: () => plugController?.isOn,
+  announce: message => io.emit('status', { message }),
+  log
+});
 
 // Shared control core for turntable power. Socket.IO handlers gate on session
 // ownership before calling this; internal automation (silence auto-off) calls
@@ -1481,7 +1531,8 @@ io.on('connection', socket => {
     const allowedFields = [
       'displayName', 'defaultInputId', 'defaultOutputIds', 'defaultVolume', 'defaultOutputVolumes',
       'autoconnectEnabled', 'autoconnectThreshold', 'allowedHosts',
-      'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes'
+      'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes',
+      'autoOffIdleEnabled', 'autoOffIdleMinutes'
     ];
     const filtered = {};
     for (const key of allowedFields) {
@@ -1490,6 +1541,11 @@ io.on('connection', socket => {
     // Sanitize the per-default-speaker volume map (clamp/round, drop malformed)
     if ('defaultOutputVolumes' in filtered) {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
+    }
+
+    // Idle limit and threshold settings: drop anything invalid, keep the previous value
+    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
+      if (key in filtered && !(key in validAutoOffSettings(filtered))) delete filtered[key];
     }
 
     // allowedHosts must be an array of strings; ignore anything else

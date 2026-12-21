@@ -245,13 +245,15 @@ Update instance configuration. Partial updates allowed — only fields present a
   "autoOffEnabled": true,
   "autoOffSilenceThresholdDb": -43,
   "autoOffNoiseFloorDb": -62,
-  "autoOffSilenceMinutes": 20
+  "autoOffSilenceMinutes": 20,
+  "autoOffIdleEnabled": false,
+  "autoOffIdleMinutes": 30
 }
 ```
 
 `allowedHosts` (v1.1) is an array of extra host names the server accepts in the `Host` header, for people who reach the box by a custom DNS name. It is validated: anything other than an array of strings is ignored; entries are trimmed and lowercased. See [Request origin checks](#request-origin-checks-v11).
 
-The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
+The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). `autoOffIdleEnabled` (boolean, default `false`, so upgrading never adds a power cut) and `autoOffIdleMinutes` (integer 15–240, default `30`) configure the idle limit described under [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11); invalid values are ignored and the previous value is kept (the same checks apply when `babelpod.config.json` loads, where an invalid value falls back to its default: `autoOffIdleEnabled` must be a real boolean, and `autoOffSilenceThresholdDb` must be a number from −90 to −20, since a threshold at or above music level would cut the plug mid-record). `autoOffEnabled` remains the master switch for both rules. The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
 
 ### `setAutoconnect`
 
@@ -360,6 +362,7 @@ The turntable can be plugged into a HomeKit-enabled **Matter** smart plug. Babel
 - Subscribes to the plug's OnOff attribute, so changes made from Apple Home or the physical button are broadcast to all clients. It also reads the state from the plug on every connection, after each command, and every 5 minutes, so a missed report cannot leave auto-off disarmed.
 - Retries with backoff if connecting at startup fails, and repeats auto-off after another full window if the power could not be cut.
 - Optionally powers the plug **off** after sustained input silence (a record left spinning in the runout groove). The silence detector taps the same RMS pipeline as autoconnect, converts to dBFS (with ~1s smoothing), and fires only after `autoOffSilenceMinutes` of continuous signal in the dead band between `autoOffNoiseFloorDb` and `autoOffSilenceThresholdDb` — the signature of a powered turntable with nothing playing. Louder audio (music) resets the window, so inter-track gaps and quiet passages never trigger; so does a level **below the noise floor**, which means the turntable itself is already off and cutting the outlet would only be an annoyance. After firing it disarms until power returns.
+- Also powers the plug **off** after an **idle limit**: while the plug is on and reachable, if the input level has not been at or above `autoOffSilenceThresholdDb` for `autoOffIdleMinutes` (default 30), the plug is cut — regardless of how quiet the line is. This covers a turntable that is powered but stopped, whose line reads the same (about −74 dBFS) as an unpowered one and is therefore invisible to the dead-band rule. The timer starts when the server first learns the plug is on and reachable (at startup, when the plug connects) and restarts whenever the level reaches the threshold, so it never fires during playback. Time only counts while audio is arriving: if the input stalls (no readings for 5 s), both auto-off windows restart rather than counting the gap. It is disabled by `autoOffIdleEnabled: false` or by the master `autoOffEnabled: false`. Both rules cut power through the same privileged path (no session-owner check, ownership unchanged) and log `[auto-off] ...`.
 
 ### Setup
 

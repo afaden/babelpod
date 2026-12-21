@@ -465,6 +465,14 @@
             <div id="autoOffDetails">
               <label for="settingsAutoOffMinutes">Minutes of silence before turning off</label>
               <input type="number" id="settingsAutoOffMinutes" min="1" max="240" step="1" />
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin: 0.75rem 0 0; font-size: 0.85rem; color: #aaa;">
+                <input type="checkbox" id="settingsAutoOffIdleEnabled" onchange="updateAutoOffDetails()" style="transform: scale(1.1); accent-color: #fe0000;" />
+                Also turn off when nothing has played for a while
+              </label>
+              <div id="autoOffIdleDetails">
+                <label for="settingsAutoOffIdleMinutes">Minutes without sound before turning off</label>
+                <input type="number" id="settingsAutoOffIdleMinutes" min="15" max="240" step="1" />
+              </div>
               <details style="margin-top: 0.5rem;">
                 <summary style="font-size: 0.85rem;">Advanced</summary>
                 <label for="settingsAutoOffThresholdDb">Silence threshold (dB)</label>
@@ -1151,6 +1159,8 @@
         document.getElementById("settingsAutoOffMinutes").value = currentConfig.autoOffSilenceMinutes ?? 20;
         document.getElementById("settingsAutoOffThresholdDb").value = currentConfig.autoOffSilenceThresholdDb ?? -43;
         document.getElementById("settingsAutoOffNoiseFloorDb").value = currentConfig.autoOffNoiseFloorDb ?? -62;
+        document.getElementById("settingsAutoOffIdleEnabled").checked = currentConfig.autoOffIdleEnabled === true;
+        document.getElementById("settingsAutoOffIdleMinutes").value = currentConfig.autoOffIdleMinutes ?? 30;
         updateAutoOffDetails();
 
         // Populate default input select
@@ -1262,6 +1272,8 @@
         if (turntablePower) {
           settings.autoOffEnabled = document.getElementById("settingsAutoOffEnabled").checked;
           settings.autoOffSilenceMinutes = clampedInteger("settingsAutoOffMinutes", 1, 240, currentConfig.autoOffSilenceMinutes ?? 20);
+          settings.autoOffIdleEnabled = document.getElementById("settingsAutoOffIdleEnabled").checked;
+          settings.autoOffIdleMinutes = clampedInteger("settingsAutoOffIdleMinutes", 15, 240, currentConfig.autoOffIdleMinutes ?? 30);
           settings.autoOffSilenceThresholdDb = clampedInteger("settingsAutoOffThresholdDb", -90, 0, currentConfig.autoOffSilenceThresholdDb ?? -43);
           settings.autoOffNoiseFloorDb = clampedInteger("settingsAutoOffNoiseFloorDb", -90, 0, currentConfig.autoOffNoiseFloorDb ?? -62);
         }
@@ -1279,6 +1291,8 @@
         const enabled = document.getElementById("settingsAutoOffEnabled").checked;
         document.getElementById("autoOffDetails").style.display = enabled ? "" : "none";
         document.getElementById("autoOffDisabledHint").style.display = enabled ? "none" : "";
+        document.getElementById("autoOffIdleDetails").style.display =
+          document.getElementById("settingsAutoOffIdleEnabled").checked ? "" : "none";
       }
 
       let waitingForConfigConfirmation = false;
