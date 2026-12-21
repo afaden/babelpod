@@ -1,0 +1,119 @@
+name: Streaming
+
+# Streams a tone from the real BabelPod server to a real AirPlay receiver
+# (shairport-sync in a container) and checks the audio that arrives. No
+# speakers or ALSA hardware involved. See "Streaming test" in README.md.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: streaming-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  streaming:
+    name: streaming (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: airplay1
+            # shairport-sync 5.8.2, classic (AirPlay 1 / RAOP) build
+            image: mikebrady/shairport-sync@sha256:033187aee0de4bb218d33c913c52f9a01a4f0255a316108e28ceea1cff4c2763
+            expect_airplay2: '0'
+            advertise_airplay_port: '5000'
+            expect_rejection: '0'
+          - label: airplay2
+            # shairport-sync 5.8.2, AirPlay 2 build (nqptp is inside the image)
+            image: mikebrady/shairport-sync@sha256:f1529bbaada3cadfb4138200689f738b34be2a5ca8eb8493e1288a8c65b11b35
+            expect_airplay2: '1'
+            # shairport-sync answers BabelPod's AirPlay 2 SETUP with 400 ("can not handle NTP streams"),
+            # so this run asserts pairing, SETUP and that exact refusal, not audio. See README.
+            expect_rejection: '1'
+    env:
+      RECEIVER_NAME: BabelPodTestReceiver
+      RECEIVER_DIRECTORY: ${{ github.workspace }}/receiver
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: airtunes2 native addon loads
+        run: node -e "require(require('path').join(require.resolve('airtunes2/package.json'), '..', 'build/Release/airtunes.node')); console.log('airtunes.node loaded')"
+      - name: Start the shairport-sync receiver
+        run: |
+          # Stop a host mDNS daemon, if the runner image has one: the container brings its own avahi
+          sudo systemctl stop avahi-daemon.socket avahi-daemon 2>/dev/null || true
+          mkdir -p "$RECEIVER_DIRECTORY"
+          chmod 777 "$RECEIVER_DIRECTORY"
+          mkfifo "$RECEIVER_DIRECTORY/audio.pipe"
+          chmod 666 "$RECEIVER_DIRECTORY/audio.pipe"
+          # The receiver writes the PCM it decodes to this FIFO (S16_LE, 44.1 kHz, stereo)
+          cat > "$RECEIVER_DIRECTORY/shairport-sync.conf" <<CONFIG
+          general = {
+            name = "$RECEIVER_NAME";
+            output_backend = "pipe";
+            output_rate = 44100;
+            output_format = "S16_LE";
+          };
+          pipe = {
+            name = "/receiver/audio.pipe";
+          };
+          diagnostics = {
+            log_verbosity = 3;
+            statistics = "yes";
+          };
+          CONFIG
+          # Host networking: mDNS discovery and the RTSP/RTP/PTP ports have to be reachable by BabelPod
+          docker run -d --name receiver --net host \
+            -v "$RECEIVER_DIRECTORY/shairport-sync.conf:/etc/shairport-sync.conf:ro" \
+            -v "$RECEIVER_DIRECTORY:/receiver" \
+            "${{ matrix.image }}"
+          sleep 5
+          docker logs receiver
+      - name: Stream to the receiver and check the audio
+        timeout-minutes: 5
+        env:
+          STREAMING_LABEL: ${{ matrix.label }}
+          STREAMING_EXPECT_AIRPLAY2: ${{ matrix.expect_airplay2 }}
+          STREAMING_RECEIVER_NAME: ${{ env.RECEIVER_NAME }}
+          STREAMING_CAPTURE_FIFO: ${{ env.RECEIVER_DIRECTORY }}/audio.pipe
+          STREAMING_CONTAINER: receiver
+          STREAMING_ADVERTISE_AIRPLAY_PORT: ${{ matrix.advertise_airplay_port }}
+          STREAMING_EXPECT_REJECTION: ${{ matrix.expect_rejection }}
+          STREAMING_SECONDS: '60'
+          STREAMING_OUTPUT_DIRECTORY: ${{ github.workspace }}/streaming-output/${{ matrix.label }}
+        run: node tests/streaming/run.js
+      - name: Receiver log on failure
+        if: failure()
+        run: docker logs receiver 2>&1 | tail -150
+      - name: Job summary
+        if: always()
+        run: |
+          directory="streaming-output/${{ matrix.label }}"
+          {
+            echo "### Streaming test (${{ matrix.label }})"
+            echo '```json'
+            [ -f "$directory/summary.json" ] && cat "$directory/summary.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: streaming-${{ matrix.label }}
+          path: |
+            streaming-output/${{ matrix.label }}/summary.json
+            streaming-output/${{ matrix.label }}/sender-identifiers.txt
+            streaming-output/${{ matrix.label }}/babelpod.log
+            streaming-output/${{ matrix.label }}/receiver.log
+          if-no-files-found: warn
+          retention-days: 7

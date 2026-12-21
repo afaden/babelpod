@@ -193,6 +193,36 @@ Run unit tests with:
 npm test
 ```
 
+### Streaming test (CI, no hardware)
+
+`.github/workflows/streaming.yml` runs the real server against a real receiver, [shairport-sync](https://github.com/mikebrady/shairport-sync) 5.8.2 in a container with host networking (images pinned by digest), once per AirPlay generation. `tests/streaming/run.js` puts a stand-in `arecord` first on `PATH` that loops a stereo test tone, 1 kHz on the left and 1.5 kHz on the right, each at -12 dBFS peak (-15.01 dBFS RMS), so `index.js` has no test-only code path. It selects the receiver over Socket.IO at volume 100 and captures the PCM the receiver decodes from shairport-sync's `pipe` backend. The sender identifiers the receiver logged (`User-Agent`, `DACP-ID`, `Active-Remote`, `X-Apple-Client-Name`, and for AirPlay 2 the `SETUP` `deviceID` and `sessionUUID`) are printed in the job output and uploaded (7 days) as `sender-identifiers.txt`.
+
+- **AirPlay 1 (classic build, RAOP):** streams 60 s and asserts, for each channel on its own, so a swap, a mono sum or a dead channel fails:
+
+  | Check | Threshold | Observed |
+  |---|---|---|
+  | RMS level vs -15.01 dBFS | within 1 dB | -15.01 dB on both channels |
+  | Dominant frequency | within 15 Hz of 1000 / 1500 Hz | exact |
+  | Tone purity: tone power over everything else, worst 1 s window after a 2 s settling period | at least 60 dB | 86 dB (16-bit quantization limit) |
+  | Longest run of both channels near zero (below -54 dBFS) | at most 20 ms | 0.02 ms |
+  | Audio from first sound to the end of the stream | at least 55 of 60 s | 58.9 s |
+
+  The classic build only advertises `_raop._tcp`, which BabelPod does not browse, so the test publishes the `_airplay._tcp` record (without AirPlay 2 features) that a RAOP-only speaker would. Everything after discovery is the production RAOP path against a real RAOP receiver.
+- **AirPlay 2 (AirPlay 2 build with `nqptp`):** asserts mDNS discovery, that BabelPod takes its AirPlay 2 path from the `features` bit 48, that HAP transient pairing completed (both pair-setup requests reached the receiver), that the encrypted `SETUP` was read after pairing, and that the receiver then refused it with exactly one `400`, after "Shairport Sync can not handle NTP streams". Any other failure point fails the job. **It does not verify audio.** node_airtunes2 sends `timingProtocol: NTP`, which HomePods accept, and shairport-sync only supports PTP for AirPlay 2. If audio ever does arrive the job fails with "AirPlay 2 audio now accepted: switch this job to full analysis".
+
+Two BabelPod bugs found by this test are worked around in `tests/streaming/run.js` (each with a `TODO` carrying its issue number) and have skipped tests in `tests/streamingKnownIssues.test.js`, to enable when fixed: [#58](https://github.com/benlachman/babelpod/issues/58) (a `setVolume` sent while an AirPlay session is still connecting is lost) and [#59](https://github.com/benlachman/babelpod/issues/59) (a session started on a link-local address is never retried on the IPv4 address).
+
+To run locally, start a receiver container as in the workflow (pipe backend writing to a FIFO), then run `node tests/streaming/run.js` with the variables listed at its top, adding `STREAMING_STOP_CONTAINER=1` to remove the container afterwards.
+
+What the AirPlay 2 shairport-sync instance can and cannot stand in for versus a HomePod:
+
+- It does exercise discovery, the AirPlay 2 code path selection, HAP transient pairing and the first encrypted RTSP request against an independent implementation.
+- It does not exercise the audio leg of AirPlay 2: no realtime stream setup, no encryption or timing of audio packets.
+- It does not enforce HomePod software / tvOS 27 dropping RAOP audio. The AirPlay 1 job passes because shairport-sync renders RAOP, which a current HomePod would not, so a green AirPlay 1 job says nothing about HomePods.
+- Timing differs: shairport-sync wants PTP via `nqptp`, a HomePod accepts NTP, and a container on a CI VM has no real network clock to sync to. Clock sync, buffering depth and recovery from late packets are not tested.
+- Pairing runs against shairport-sync's HAP implementation with no password or PIN, not Apple's.
+- It is one receiver advertising shairport-sync's own mDNS record: no stereo pair (`gpn`), no multi-room group, no HomePod volume behaviour.
+
 ## Contributing
 
 Please open issues or PRs for improvements or bugfixes.
