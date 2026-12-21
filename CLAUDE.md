@@ -7,34 +7,49 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 BabelPod is an audio streaming system with two repositories:
 
 - **This repo** (`benlachman/babelpod`) — Node.js server + web UI. The server (`index.js`) captures audio from a selected input and streams it to multiple outputs. The web UI (`index.html`) is served by Express. Both are plain JavaScript, no build step.
-- **iOS/macOS app** (`nicemohawk/airspin`) at `/Users/ben/Development/BabelUI` — SwiftUI client that connects to the same server. Separate repo, separate release cycle, but must maintain API parity.
+- **iOS/macOS app** (`nicemohawk/airspin`) — SwiftUI client that connects to the same server. Separate repo, separate release cycle, but must maintain API parity.
 
-The server runs on a **Raspberry Pi Zero 2 W** (ARM64, 512MB RAM, Debian/Trixie). Audio capture and playback use ALSA tools (`arecord`, `aplay`) via spawned child processes. AirPlay streaming uses `node_airtunes2` — pinned to a release tarball of our fork (`benlachman/node_airtunes2` release `v2.4.9-babelpod.5`, branch `babelpod`, from `ciderapp`'s `v2.4.9`). The fork adds a `name` option to `add()` so the AirPlay receiver prompt shows the server's display name, and replaces `fast-srp-hap`'s pure-JS SRP with a native-BigInt client (`lib/hap_srp.js`) so AirPlay 2 pairing takes ~0.3 s per receiver on the Pi instead of ~2.5 s. It encodes each packet once and encrypts with Node's native cipher (0.65 ms per packet for 7 HomePods, of a 7.98 ms budget), skips audio that is too late instead of bursting the backlog, and drops a single receiver on a malformed response. To change the fork: merge to its `babelpod` branch with `version` bumped to `2.4.9-babelpod.N`, run `npm run pack-release` there (needs Docker), attach the tarball to a new `v2.4.9-babelpod.N` GitHub release, bump the URL here, and on the Pi pull and run `npm install --omit=dev`. The tarball carries the native addon prebuilt for linux-arm64 Node 20, so nothing is compiled on the Pi; other platforms and Node versions compile it with `node-gyp`. Never pin the fork as a git dependency: npm then clones it, installs everything twice, and takes 14-30 minutes on the Pi; BabelPod passes `config.displayName`. Receivers advertising AirPlay 2 transient pairing (`features` bit 48 — HomePods, Apple TVs) are streamed over node_airtunes2's AirPlay 2 path (`airplay2: true` + the mDNS TXT record); others use legacy RAOP. This is mandatory since HomePod software / tvOS 27, which silently drop RAOP audio (see `airplay2Enabled` in API.md). Device discovery uses `dnssd2` (mDNS) and `mdns-js`.
+The server runs on a **Raspberry Pi Zero 2 W** (ARM64, 512MB RAM, Debian/Trixie). Audio capture and playback use ALSA tools (`arecord`, `aplay`) via spawned child processes. AirPlay streaming uses `node_airtunes2` — pinned to a release tarball of our fork (`benlachman/node_airtunes2` release `v2.4.9-babelpod.5`, branch `babelpod`, from `ciderapp`'s `v2.4.9`). The fork adds a `name` option to `add()` so the AirPlay receiver prompt shows the server's display name, and replaces `fast-srp-hap`'s pure-JS SRP with a native-BigInt client (`lib/hap_srp.js`) so AirPlay 2 pairing takes ~0.3 s per receiver on the Pi instead of ~2.5 s. It encodes each packet once and encrypts with Node's native cipher (0.65 ms per packet for 7 HomePods, of a 7.98 ms budget), skips audio that is too late instead of bursting the backlog, and drops a single receiver on a malformed response. The fork is AGPL-3.0 (see `THIRD_PARTY_LICENSES.md`). It is pinned by release-tarball URL in `package.json` (currently `v2.4.9-babelpod.5`), with the same URL and an `integrity` hash in `package-lock.json`. Changing it means a fork PR and a fork release first: merge to the fork's `babelpod` branch with `version` bumped to `2.4.9-babelpod.N`, run `npm run pack-release` there (needs Docker), attach the tarball to a new `v2.4.9-babelpod.N` GitHub release, then bump the URL in `package.json` and regenerate the lockfile here in a separate PR. The tarball carries the native addon prebuilt for linux-arm64 Node 20, so nothing is compiled on the Pi; other platforms and Node versions compile it with `node-gyp`. Never pin the fork as a git dependency: npm then clones it, installs everything twice, and takes 14-30 minutes on the Pi; BabelPod passes `config.displayName`. Receivers advertising AirPlay 2 transient pairing (`features` bit 48 — HomePods, Apple TVs) are streamed over node_airtunes2's AirPlay 2 path (`airplay2: true` + the mDNS TXT record); others use legacy RAOP. This is mandatory since HomePod software / tvOS 27, which silently drop RAOP audio (see `airplay2Enabled` in API.md). Device discovery uses `dnssd2` (mDNS) and `mdns-js`.
 
 ## Commands
 
+- **Install:** `npm ci` (the lockfile is tracked; use `npm ci --omit=dev` on the Pi)
 - **Run server:** `node index.js`
 - **Run tests:** `npm test` (Jest)
 - **Run single test:** `npx jest --testPathPattern='unit' -t 'test name pattern'`
 - **Watch tests:** `npm run test:watch`
+- **Lint:** `npm run lint` (ESLint; CI runs `npx eslint .`)
 - **Syntax check:** `node -c index.js`
+- **Stale-lockfile check (CI):** `npm install --package-lock-only --ignore-scripts --no-audit --no-fund && git diff --exit-code package-lock.json` (npm ci ignores lock entries package.json no longer uses)
+- **Firmware image (arm64 Debian/Ubuntu host, sudo, ~15 GB):** `image/build.sh <version>` then `sudo image/smoke-test.sh image/work/airspin-<version>.img.xz`; see `image/README.md`. CI (`.github/workflows/image.yml`) runs it only for changes under `image/`.
 - **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning), `BABELPOD_DATA_DIR=/path` (where `babelpod.config.json` and `.matter-storage` live; default: the app directory), `LOG_LEVEL=debug|info|warn|error` (default `info`; also sets the matter.js log level)
 
 ## Deployment
 
-Target is a Raspberry Pi (currently Pi Zero 2 W at `pi@PattyPi.local`, passwordless sudo). Deploy via git:
+Target is a Raspberry Pi (Pi Zero 2 W). Deploy via git, never `scp`: `git pull origin master`, `npm ci --omit=dev`, `sudo systemctl restart babelpod`. Unit file changes also need `sudo cp babelpod.service /etc/systemd/system/ && sudo systemctl daemon-reload`.
 
-```bash
-ssh pi@PattyPi.local 'cd /home/pi/babelpod && git pull origin master && sudo systemctl restart babelpod'
-```
-
-Do not use `scp` to deploy files — always commit and pull through git so the Pi stays in sync.
-
-Check logs: `ssh pi@PattyPi.local 'journalctl -u babelpod -f'`
+**Never deploy to, or run new code on, the owner's home Pi (PattyPi) without the owner's explicit go-ahead.** Reading its logs (`journalctl -u babelpod`) is fine.
 
 ## Architecture
 
-The server lives in `index.js` (~1300 lines). Pure or hardware-free helpers live in `lib/` so they can be unit tested directly: `lib/devices.js` (PCM device parsing, AirPlay mDNS record parsing, output unification), `lib/turntable.js` (silence auto-off detection), `lib/plugController.js` (Matter smart plug control — matter.js is lazy-loaded inside `start()` so unconfigured servers never pay its memory cost). The web UI is a single file (`index.html`).
+The server lives in `index.js` (~1700 lines). Pure or hardware-free helpers live in `lib/` so they can be unit tested directly (one `tests/<name>.test.js` each, plus `api`, `ui`, `unit` and `configLoad` tests for the whole server and web UI):
+- `devices.js` — PCM device parsing, AirPlay mDNS record parsing, output unification
+- `turntable.js` — silence and idle auto-off detection
+- `plugController.js` — Matter smart plug control (matter.js is lazy-loaded inside `start()` so unconfigured servers never pay its memory cost); `plugSetup.js` — in-app plug commissioning flow
+- `inputGain.js` — software input gain and level meter
+- `unitIdentity.js` — unit id and default names; `requestOrigin.js` — Host/Origin checks
+- `dataDirectory.js`, `atomicWrite.js`, `debouncedSave.js` — config and data persistence
+- `discoveryWatchdog.js`, `retry.js` — discovery restarts and retry backoff
+
+The web UI is a single file (`index.html`). `image/` builds the AirSpin firmware image; design docs are in `docs/` (`firmware-image.md`, `auth-design.md`, `airplay-pairing-and-timing.md`, `baselines.md`).
+
+### Runtime facts
+
+- **Data directory:** `BABELPOD_DATA_DIR` holds `babelpod.config.json` and `.matter-storage/`; unset means the app directory. Files are written atomically (temp file, fsync, rename, owner-only permissions). A config that fails to parse is moved to `babelpod.config.json.corrupt` and defaults are used; a config that cannot be read or moved is fatal (the process exits rather than overwrite it).
+- **Request checks:** HTTP and Socket.IO requests are rejected unless `Host` is an IP literal, `localhost`, a `.local` name, the box's own hostname, or in the `allowedHosts` config array; `Origin`, when present, must match `Host`. See `API.md` § "Request origin checks".
+- **Unit id:** `unitId` is the first 16 hex digits of the SHA-256 of the Pi serial (random on machines without one), persisted in the config. It is an identifier broadcast on the LAN, not a secret; never authenticate with it. Default display name on a stock hostname is `AirSpin-XXXX`.
+- **Inputs:** Bluetooth input and `bluetoothctl` were removed; inputs are ALSA devices. Software input gain (0 to +42 dB, default 0) applies to the capture stream.
+- **Auto-off:** silence auto-off and the idle limit both default to off (`autoOffEnabled`, `autoOffIdleEnabled`), so upgrading never adds a power cut.
 
 ### Audio Pipeline
 
@@ -81,16 +96,17 @@ The turntable's power outlet is a Matter smart plug commissioned onto BabelPod's
 
 ## Companion iOS/macOS App
 
-The SwiftUI client lives at `/Users/ben/Development/BabelUI` (separate repo: `nicemohawk/airspin`). It consumes the same v1 API. Key files:
+The SwiftUI client lives in a separate repo (`nicemohawk/airspin`). It consumes the same v1 API. Key files:
 - `BabelPodClientView.swift` — ViewModel with Socket.IO client, Combine publishers for state sync
 - `ContentView.swift` — NavigationStack with connection Menu
 - `ServiceDiscoveryManager.swift` — Bonjour discovery via NWBrowser
 
 ## Workflow
 
+- **Branch names:** `<type>/<agent>_<description>`, type one of `feature`, `fix`, `refactor`, `docs`, `test`, `chore`; agent is the AI flavor (e.g. `claude_local`); description lowercase with hyphens.
 - **Always use branches and PRs.** Do not commit directly to master/main. Squash merge and delete the branch after merging.
 - **Prefer new commits over amending.** Amending pushed commits should be extremely rare. Only amend unpushed commits when the change is a correction to that commit, not new work. When in doubt, create a new commit.
-- **Lint and build after every change.** Run `node -c index.js` after any server edit. Build the iOS app after any Swift edit.
+- **Lint and build after every change.** Run `node -c index.js` and `npm run lint` after any server edit. Build the iOS app after any Swift edit.
 - **Ask before making breaking API changes.** The API has multiple clients (web UI, iOS app). Discuss versioning strategy before changing event names, payload shapes, or removing events.
 - **iOS and web UI must have feature parity.** Any feature added to one client must be added to the other.
 - **Always include PR URLs.** When referencing pull requests, include the full URL so they're clickable.
@@ -101,6 +117,17 @@ The SwiftUI client lives at `/Users/ben/Development/BabelUI` (separate repo: `ni
 - **Readable names everywhere.** No abbreviations or non-well-known acronyms in variables, functions, methods, parameters, or files. Use `selectedOutputs` not `selOuts`, `deviceIdentifier` not `devId`. Well-known acronyms like `id`, `url`, `tcp` are fine.
 - **Modern, idiomatic code.** JavaScript should use modern Node.js patterns (destructuring, async/await where appropriate, const/let). Swift should follow Apple conventions — use the sosumi MCP server (`searchAppleDocumentation`, `fetchAppleDocumentation`) to verify API usage and follow platform idioms.
 - **Don't guess at fixes.** If the same approach hasn't worked after two attempts, do a web search before trying a third variation.
+
+## Engineering Standard
+
+- The default branch is the product: it builds, passes tests and is what ships.
+- Small, single-purpose PRs (about 400 changed lines, excluding generated files).
+- CI (build, lint, tests) must be green; fix red CI before new work.
+- An independent reviewer that did not write the change reviews each diff before merge.
+- Tests travel with the change; bug fixes carry a regression test. Never delete or skip tests to get green.
+- No secrets in the repo or in logs.
+- API changes are documented in `API.md` in the same PR.
+- Feature or breaking releases wait for the owner's greenlight; bug-fix releases do not.
 
 ## Testing
 
