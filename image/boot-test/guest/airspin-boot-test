@@ -1,0 +1,112 @@
+#!/bin/bash
+# Runs once as root inside the booted image (CI only; image/boot-test/run.sh
+# installs it into a throwaway copy of the image). Prints "BOOT-TEST ok|FAIL|note"
+# lines on the console, a final "BOOT-TEST RESULT failures=N", then powers off.
+set -uo pipefail
+
+test_directory=/usr/local/lib/airspin-boot-test
+output_directory=/var/tmp/airspin-boot-test
+service_wait_seconds=${SERVICE_WAIT_SECONDS:-600}
+node=/usr/local/bin/node
+mkdir -p "$output_directory"
+failures=0
+
+pass() { echo "BOOT-TEST ok   $1"; }
+fail() { echo "BOOT-TEST FAIL $1"; failures=$((failures + 1)); }
+note() { echo "BOOT-TEST note $1"; }
+check() {
+  local description=$1 output
+  shift
+  if output=$("$@" 2>&1); then pass "$description"; else fail "$description"; fi
+  [ -z "$output" ] || printf '%s\n' "$output" | sed 's/^/BOOT-TEST       /'
+}
+
+finish() {
+  journalctl -b --no-pager > "$output_directory/journal.txt" 2>&1
+  systemctl status babelpod.service --no-pager --lines=0 > "$output_directory/babelpod-status.txt" 2>&1
+  systemctl --failed --no-pager > "$output_directory/failed-units.txt" 2>&1
+  echo "BOOT-TEST RESULT failures=$failures"
+  sync
+  systemctl --no-block poweroff
+}
+trap finish EXIT
+
+show() { systemctl show babelpod.service --property="$1" --value; }
+state() { echo "$(show ActiveState)/$(show SubState)"; }
+
+echo "BOOT-TEST kernel $(uname -r), $(nproc) CPU, booted $(cut -d' ' -f1 /proc/uptime) s ago"
+
+# 1. babelpod.service reaches active (running) and stays up for 30 s
+deadline=$((SECONDS + service_wait_seconds))
+until [ "$(state)" = active/running ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 2; done
+if [ "$(state)" = active/running ]; then
+  pass "babelpod.service is active (running), $(cut -d. -f1 /proc/uptime) s after boot"
+else
+  fail "babelpod.service reached active (running) within ${service_wait_seconds} s (now $(state))"
+fi
+main_pid=$(show MainPID)
+stay_until=$((SECONDS + 30))
+steady=yes
+while [ "$SECONDS" -lt "$stay_until" ]; do
+  [ "$(state)" = active/running ] && [ "$(show MainPID)" = "$main_pid" ] && [ "$(show NRestarts)" = 0 ] || { steady=no; break; }
+  sleep 2
+done
+[ "$steady" = yes ] && pass "babelpod.service stayed up 30 s with the same PID and no restart" || fail "babelpod.service stayed up 30 s (state $(state), PID was $main_pid now $(show MainPID), restarts $(show NRestarts))"
+
+# 2. Sound: the virtual machine has no sound card, so load the kernel's dummy one
+if modprobe snd-dummy && udevadm settle --timeout=30; then pass "snd-dummy loaded: $(head -n 1 /proc/asound/cards)"; else fail "snd-dummy loaded"; fi
+
+# 3. Network: the multicast probe needs an IPv4 interface; fall back to a dummy one if QEMU's did not come up
+if ! ip -4 -o addr show scope global | grep -q .; then
+  modprobe dummy && ip link add dummy0 type dummy && ip link set dummy0 multicast on up && ip addr add 10.99.0.2/24 dev dummy0
+  note "no global IPv4 address from the virtual network, added dummy0 (10.99.0.2) for the probe"
+else
+  note "IPv4 from the virtual network: $(ip -4 -o addr show scope global | awk '{print $2, $4}' | paste -sd' ')"
+fi
+
+# 4. The API, from inside the guest (no port forward needed)
+check "web UI answers and Socket.IO sends the state event" "$node" "$test_directory/api-check.js"
+check "BabelPod lists the dummy sound card (its own /proc/asound scan)" "$node" "$test_directory/api-check.js" --expect-name dummy
+
+# 5. The running service's own sandbox, and its mDNS socket
+status_file=/proc/$main_pid/status
+check "running service: NoNewPrivs, a seccomp filter, no capabilities" bash -c "[ \$(grep -E -c '^(NoNewPrivs:[[:space:]]+1|Seccomp:[[:space:]]+2|CapEff:[[:space:]]+0+)\$' $status_file) = 3 ]"
+check "running service holds a UDP socket on port 5353 (mDNS)" bash -c "ss -H -u -a -n -p | grep ':5353 ' | grep -E 'pid=$main_pid,'"
+
+# 6. Probe: the same sandbox (a copy of the installed unit, only ExecStart replaced)
+cp /etc/systemd/system/babelpod.service /run/systemd/system/babelpod-probe.service
+mkdir /run/systemd/system/babelpod-probe.service.d
+cat > /run/systemd/system/babelpod-probe.service.d/probe.conf <<PROBE
+[Service]
+Type=oneshot
+Restart=no
+ExecStartPre=
+ExecStart=
+ExecStart=$node $test_directory/probe.js
+PROBE
+systemctl daemon-reload
+systemctl start babelpod-probe.service
+probe_status=$?
+journalctl -u babelpod-probe.service -o cat --no-pager | grep '^PROBE' > "$output_directory/probe.txt"
+sed 's/^PROBE /BOOT-TEST probe: /' "$output_directory/probe.txt"
+[ "$probe_status" = 0 ] && ! grep -q '^PROBE FAIL' "$output_directory/probe.txt" && [ -s "$output_directory/probe.txt" ] && pass "sandbox probe finished with no failure" || fail "sandbox probe finished with no failure (exit status $probe_status)"
+
+# 7. Hostname: airspin-XXXX when the (virtual) Pi has a usable serial, else left as airspin with a logged reason
+if suffix=$(/usr/local/sbin/airspin-set-hostname --suffix-from-cpuinfo /proc/cpuinfo 2>/dev/null); then
+  [ "$(cat /etc/hostname)" = "airspin-$suffix" ] && pass "hostname became airspin-$suffix" || fail "hostname became airspin-$suffix (is $(cat /etc/hostname))"
+else
+  if [ "$(cat /etc/hostname)" = airspin ] && journalctl -b -u airspin-hostname.service --no-pager | grep -q 'no usable serial'; then
+    note "QEMU's Pi has no usable serial number, so airspin-set-hostname left the hostname alone and logged why"
+    pass "hostname stayed airspin and airspin-hostname.service logged 'no usable serial'"
+  else
+    fail "hostname stayed airspin and airspin-hostname.service logged 'no usable serial' (hostname $(cat /etc/hostname))"
+  fi
+fi
+
+# 8. The journal has nothing from the sandbox saying no
+service_problems=$(journalctl -b -u babelpod.service --no-pager | grep -Ei 'EPERM|seccomp|audit:.*denied|operation not permitted' || true)
+kernel_problems=$(journalctl -b -k --no-pager | grep -Ei 'audit: type=(1326|1400)|audit:.*(denied|avc)|seccomp.*(violation|killed|denied)' || true)
+[ -z "$service_problems" ] && pass "journal: no EPERM, seccomp, audit denial or 'Operation not permitted' for babelpod.service" || { fail "journal: babelpod.service has sandbox errors"; echo "$service_problems" | sed 's/^/BOOT-TEST       /'; }
+[ -z "$kernel_problems" ] && pass "kernel log: no seccomp or audit denial" || { fail "kernel log has seccomp or audit denials"; echo "$kernel_problems" | sed 's/^/BOOT-TEST       /'; }
+echo "BOOT-TEST babelpod.service log (last 40 lines):"
+journalctl -b -u babelpod.service --no-pager --lines=40 | sed 's/^/BOOT-TEST       /'

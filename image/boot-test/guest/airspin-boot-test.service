@@ -1,0 +1,15 @@
+[Unit]
+Description=AirSpin boot test (CI only, installed into a throwaway copy of the image)
+# Ordering only (no Requires): the test must still run, and report, when babelpod fails to start.
+# After=multi-user.target would be a cycle: the target is ordered after what it wants.
+After=babelpod.service airspin-hostname.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/airspin-boot-test/airspin-boot-test
+StandardOutput=journal+console
+StandardError=inherit
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

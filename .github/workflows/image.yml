@@ -54,7 +54,7 @@ jobs:
   build:
     # Native arm64: the image's own binaries run during the build, no emulation
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -95,6 +95,31 @@ jobs:
         run: |
           set -o pipefail
           sudo image/smoke-test.sh "image/work/airspin-$VERSION.img.xz" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # No image is uploaded below unless it boots and passes. QEMU's raspi3b machine
+      # (same BCM2710 SoC as the Pi Zero 2 W) boots the image's own Pi kernel from an
+      # emulated SD card; no KVM machine can emulate a Pi, so this is plain emulation.
+      - name: Install QEMU
+        run: sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-utils
+
+      - name: Boot test under QEMU
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -o pipefail
+          sudo image/boot-test/run.sh "image/work/airspin-$VERSION.img.xz" boot-test-output | tee boot-test-run.log
+          { echo "### Boot test"; echo '```'; grep '^BOOT-TEST' boot-test-output/results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload boot test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: boot-test-${{ steps.version.outputs.value }}
+          path: |
+            boot-test-output
+            boot-test-run.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Image size
         run: ls -lh image/work/*.img.xz | tee -a "$GITHUB_STEP_SUMMARY"
