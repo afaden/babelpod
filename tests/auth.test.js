@@ -260,6 +260,14 @@ describe('setConfig and authMode', () => {
 
   const waitForDisconnect = (socket) => new Promise((resolve) => socket.once('disconnect', resolve));
 
+  // The server's stdout and the client's socket are separate pipes: poll for a log line.
+  async function waitForOutput(output, text) {
+    for (let attempt = 0; attempt < 50 && !output.stdout.includes(text); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return output.stdout.includes(text);
+  }
+
   const storedAuthMode = (dataDirectory) => {
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     return fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')).authMode : undefined;
@@ -321,10 +329,12 @@ describe('setConfig and authMode', () => {
       expect((await attemptConnection(server.port, { auth: { token } })).state.config.authMode).toBe('required');
       expect(ownerDisconnected).toBe(false);
       expect(owner.connected).toBe(true);
+      expect(await waitForOutput(server.output, '[mdns] Advertising auth=required')).toBe(true);
 
       expect((await sendConfig(owner, { authMode: 'off' })).authMode).toBe('off');
       expect(storedAuthMode(dataDirectory)).toBe('off');
       expect((await attemptConnection(server.port)).state.config.authMode).toBe('off');
+      expect(await waitForOutput(server.output, '[mdns] Advertising auth=off')).toBe(true);
       expect(server.output.stdout + server.output.stderr).not.toContain(token);
     } finally {
       sockets.forEach((socket) => socket.disconnect());

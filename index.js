@@ -20,6 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
+const { babelpodTxtRecord, updateAdvertisedTxtRecord } = require('./lib/babelpodAdvertisement');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { createLogger, logRedacted, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
@@ -1364,10 +1365,7 @@ function advertiseService() {
     const p = Number(process.env.BABEL_PORT || 3000);
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
       name: config.displayName || hostname().replace('.local', ''),
-      txt: {
-        info: "A BabelPod audio server",
-        id: unitId
-      }
+      txt: babelpodTxtRecord({ unitId, authMode: config.authMode })
     });
     log.debug("Advertising BabelPod service:", advertise);
     advertise.start();
@@ -1382,6 +1380,16 @@ function restartAdvertisement() {
     console.error("Error stopping advertisement:", err);
   }
   advertiseService();
+}
+// Changes only the TXT record of the running advertisement (see lib/babelpodAdvertisement.js).
+function updateAdvertisementTxtRecord() {
+  try {
+    if (updateAdvertisedTxtRecord(advertise, babelpodTxtRecord({ unitId, authMode: config.authMode }))) {
+      log.info(`[mdns] Advertising auth=${advertise.options.txt.auth}`);
+    }
+  } catch (err) {
+    log.error("Error updating the advertisement's TXT record:", err);
+  }
 }
 advertiseService();
 
@@ -1792,6 +1800,8 @@ io.on('connection', socket => {
 
     if (config.displayName !== oldDisplayName) {
       restartAdvertisement();
+    } else if (config.authMode !== oldAuthMode) {
+      updateAdvertisementTxtRecord();
     }
 
     io.emit('status', { message: 'Settings saved' });
