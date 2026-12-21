@@ -241,10 +241,11 @@ async function main() {
     };
     if (!await waitUntil(receiverHasIpv4Address, 30000)) throw new Error('BabelPod never learned an IPv4 address for the receiver (see #59)');
 
-    // TODO(#58): set the volume after selecting the output once a setVolume sent while the
-    // session is connecting is no longer lost. Full volume (0 dB at the receiver) goes first.
-    socket.emit('setVolume', { value: 100 });
+    // The volume is sent straight after selecting, while the session is still connecting
+    // (the receiver starts at the seeded 50, -15 dB). BabelPod must apply it once the session
+    // is ready (#58); the level check below fails if it is lost (-43.9 dBFS instead of -15).
     socket.emit('setOutput', { ids: [receiverId] });
+    socket.emit('setVolume', { value: 100 });
 
     const streamStartedAt = Date.now();
     await waitUntil(() => capture.totalBytes > 0, FIRST_AUDIO_TIMEOUT_SECONDS * 1000);

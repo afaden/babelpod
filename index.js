@@ -22,8 +22,9 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
+const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
@@ -280,7 +281,27 @@ const handleAirplayFailure = createAirplayFailureHandler({
   failedOutputs: failedAirplayOutputs,
 });
 
+// A receiver ignores volume until its session is ready (#58), so levels set
+// while it connects are sent when it reports ready.
+const airplayVolumeSender = createAirplayVolumeSender({
+  sendVolume: (deviceKey, value, acknowledge) => airtunes.setVolume(deviceKey, value, acknowledge),
+  onGiveUp: (deviceKey, value) => {
+    const name = sanitizeSpeakerName(outputNameForDevice(unifiedOutputs, deviceKey));
+    log.warn(`AirPlay receiver never accepted volume ${value}: ${name} (${deviceKey})`);
+  },
+});
+const stopAirplayDeviceAndForget = deviceKey =>
+  stopAirplayDevice({ stop: key => airtunes.stop(key), forget: key => airplayVolumeSender.forget(key) }, deviceKey);
+
 airtunes.on('device', (deviceKey, status, detail) => {
+  if (status === 'ready') {
+    const output = outputForDevice(unifiedOutputs, deviceKey);
+    if (output && outputSupportsVolume(output.uiId)) {
+      airplayVolumeSender.markReady(deviceKey, getOutputVolume(output.uiId));
+    }
+  } else if (status === 'stopped' || status === 'error') {
+    airplayVolumeSender.forget(deviceKey);
+  }
   if (handleAirplayFailure(deviceKey, status, detail)) return;
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
@@ -403,10 +424,11 @@ function activateDefaultOutputs() {
   volume = config.defaultVolume || 50;
   // A speaker that refused us was reported once; leave it out until the user
   // selects it again or its settings change, rather than failing on every record
-  const { available: availableOutputIds, usable: validOutputIds } =
+  const { available: availableOutputIds, usable: validOutputIds, allRefused } =
     selectDefaultOutputs(config.defaultOutputIds, unifiedOutputs, failedAirplayOutputs);
-  if (validOutputIds.length === 0 && availableOutputIds.length > 0) {
+  if (allRefused) {
     console.log("Autoconnect: skipping default outputs that refused the connection:", availableOutputIds);
+    io.emit('serverError', { message: ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE });
   } else if (validOutputIds.length > 0) {
     syncOutputs(validOutputIds);
     io.emit('output', { ids: validOutputIds });
@@ -982,7 +1004,7 @@ function applyOutputVolume(uiId) {
     const deviceKey = `${device.host}:${device.port}`;
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     try {
-      airtunes.setVolume(deviceKey, value);
+      airplayVolumeSender.apply(deviceKey, value);
     } catch (e) {
       console.error(`Error setting volume for ${uiId}:`, e);
     }
@@ -1140,7 +1162,7 @@ browser.on('serviceDown', data => {
       const deviceKey = `${host}:${port}`;
       if (activeAirPlayDevices.includes(deviceKey)) {
         try {
-          airtunes.stop(deviceKey);
+          stopAirplayDeviceAndForget(deviceKey);
         } catch (e) {
           console.error(`Error stopping removed AirPlay device ${deviceKey}:`, e);
         }
@@ -1269,7 +1291,7 @@ function syncOutputs(newSelected) {
               if (d.host && d.port) {
                 try {
                   const deviceKey = `${d.host}:${d.port}`;
-                  airtunes.stop(deviceKey);
+                  stopAirplayDeviceAndForget(deviceKey);
                   // Remove from active AirPlay devices
                   activeAirPlayDevices = activeAirPlayDevices.filter(k => k !== deviceKey);
                   settlePendingAirplayHosts();
@@ -1334,7 +1356,7 @@ function syncOutputs(newSelected) {
                 const airplay2 = config.airplay2Enabled !== false && airplaySupportsTransientPairing(device.txt);
                 airtunes.add(device.host, {
                   port: device.port,
-                  volume: outputVolume,
+                  volume: startingAirplayVolume(outputVolume), // never above the stored level; see lib/airplayVolume.js
                   stereo: !!device.isStereo,
                   name: config.displayName, // shown in AirPlay receiver prompts (e.g. macOS)
                   airplay2,

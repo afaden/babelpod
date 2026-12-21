@@ -3,6 +3,7 @@ const { buildUnifiedOutputs, outputForDevice } = require('../lib/devices');
 const {
   AIRPLAY_FAILURE_STATUSES,
   sanitizeSpeakerName,
+  ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE,
   airplayFailureMessage,
   createFailedOutputs,
   selectDefaultOutputs,
@@ -32,6 +33,47 @@ describe('sanitizeSpeakerName', () => {
 
   test('caps the length at 64 characters', () => {
     expect(sanitizeSpeakerName('x'.repeat(200))).toHaveLength(64);
+  });
+
+  test('caps by code points, so an emoji is never cut in half', () => {
+    const name = sanitizeSpeakerName('😀'.repeat(100));
+    expect(Array.from(name)).toHaveLength(64);
+    expect(name).toBe('😀'.repeat(64));
+  });
+
+  test('trims whitespace left at the end by the cap', () => {
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}  tail`)).toBe('x'.repeat(63));
+  });
+
+  test('strips bidirectional and zero-width format characters', () => {
+    expect(sanitizeSpeakerName('Kit\u202Echen\u200B\u2066 Room\uFEFF')).toBe('Kitchen Room');
+  });
+
+  test('never cuts a ZWJ family emoji at the cap: it is kept whole or dropped whole', () => {
+    const family = '👨‍👩‍👧‍👦';
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${family}`)).toBe(`${'x'.repeat(63)}${family}`);
+    expect(sanitizeSpeakerName(`${'x'.repeat(64)}${family}`)).toBe('x'.repeat(64));
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${family}${family}`)).toBe(`${'x'.repeat(63)}${family}`);
+  });
+
+  test('never cuts a flag at the cap', () => {
+    const flag = '🇩🇪';
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${flag}`)).toBe(`${'x'.repeat(63)}${flag}`);
+    expect(sanitizeSpeakerName(`${'x'.repeat(64)}${flag}`)).toBe('x'.repeat(64));
+  });
+
+  test('keeps the zero-width non-joiner a Persian name needs', () => {
+    expect(sanitizeSpeakerName('می‌خواهم')).toBe('می‌خواهم');
+  });
+
+  test('keeps the zero-width joiner in an emoji sequence', () => {
+    expect(sanitizeSpeakerName('Kids 👩‍👧')).toBe('Kids 👩‍👧');
+  });
+
+  test('strips every bidirectional control but keeps the text', () => {
+    const controls = ['\u061C', '\u200E', '\u200F', '\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069'];
+    expect(sanitizeSpeakerName(`a${controls.join('b')}c`)).toBe('abbbbbbbbbbbc');
+    expect(sanitizeSpeakerName('Kitchen\u202Egpj.exe')).toBe('Kitchengpj.exe');
   });
 
   test('copes with a missing name', () => {
@@ -199,9 +241,23 @@ describe('selectDefaultOutputs (autoconnect after a failure)', () => {
     handler('192.168.1.10:7000', 'refused', 403);
     for (let record = 0; record < 3; record += 1) {
       expect(selectDefaultOutputs(defaults, outputs, failedOutputs))
-        .toEqual({ available: ['air:Kitchen', 'air:Den'], usable: ['air:Den'] });
+        .toMatchObject({ available: ['air:Kitchen', 'air:Den'], usable: ['air:Den'], allRefused: false });
     }
     expect(messages).toHaveLength(1);
+  });
+
+  test('reports when every available default speaker has refused, and not otherwise', () => {
+    const failedOutputs = createFailedOutputs();
+    expect(selectDefaultOutputs(defaults, outputs, failedOutputs).allRefused).toBe(false);
+    failedOutputs.mark(outputs[0]);
+    expect(selectDefaultOutputs(defaults, outputs, failedOutputs).allRefused).toBe(false);
+    failedOutputs.mark(outputs[1]);
+    expect(selectDefaultOutputs(defaults, outputs, failedOutputs).allRefused).toBe(true);
+    expect(ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE).toBe('All default speakers refused AirSpin; select one to try again.');
+  });
+
+  test('is not "all refused" when no default speaker is available at all', () => {
+    expect(selectDefaultOutputs(['air:Gone'], outputs, createFailedOutputs()).allRefused).toBe(false);
   });
 
   test('uses the speaker again once the user selects it or its TXT record changes', () => {
