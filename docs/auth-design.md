@@ -60,6 +60,7 @@ The label alone doesn't prove someone is at the box. The password survives facto
 - Until the GPIO button exists, `SIGUSR2` to the server (`systemctl kill -s USR2 babelpod`) opens the pairing window; the button will call the same code.
 - Firmware images stay `authMode` `off` until both the button and the provisioning API's token exist, since without them a `required` box has no way to pair its first client.
 - With `authMode` `off`, `POST /api/pair` is open with no window, so clients can pair before auth is turned on; the rate limit (5 a minute, global, not per address) and the 32-client cap still apply.
+- The client list (`state.clients`, the `clients` event) is sent to every connection in both modes, not only to authenticated ones in `required` mode, so an owner in `off` mode can clear a full list. In `off` mode any session owner may `revokeClient`; the revoked client's connections stay up but are no longer paired, rather than being disconnected. In `required` mode only a paired owner may, and the revoked client's connections are disconnected.
 - A client pairs first (`POST /api/pair`), then a paired session owner turns auth on with `setConfig`. A Socket.IO event can't set an `HttpOnly` cookie, so turning auth on can't pair the web UI in the same step. In `off` mode a handshake with a valid token is identified (never refused), the store is checked again when the `setConfig` arrives so a revoked client can't use it, and turning auth on disconnects every unpaired connection. Accepted risk: in `off` mode any LAN device can pair and then, as session owner, turn auth on; DIY installs have a shell to recover (`API.md` § "Recovering from a lockout").
 
 **After launch: approve from an already-paired client.** The new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach. Launch ships with the button only. (Decided.)
@@ -82,8 +83,8 @@ A config setting `authMode`:
 Additions only, documented in `API.md` when implemented:
 
 - Handshake `auth.token`; `connect_error` `unauthorized`.
-- `state.clients` (present only to authenticated clients when `authMode` is `required`): `[{ id, label, createdAt, lastUsedAt, isYou }]`.
-- `revokeClient` `{ id }` (session owner only).
+- `state.clients` and a `clients` event (sent to every connection; see the refinements above): `[{ id, label, createdAt, lastUsedAt, isYou }]`.
+- `revokeClient` `{ id }` (session owner only; a paired one in `required` mode).
 - `setConfig` accepts `authMode`.
 - HTTP: `POST /api/pair`.
 

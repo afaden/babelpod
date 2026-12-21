@@ -26,13 +26,14 @@ Sent once immediately after connection. Contains the full server state.
   "volume": 50,
   "turntablePower": { "on": true, "reachable": true },
   "canRebootHost": true,
-  "inputGainDb": 0
+  "inputGainDb": 0,
+  "clients": [{ "id": "3f9a0c1d2e4b5a69", "label": "Ben's iPhone", "createdAt": 1766300000000, "lastUsedAt": 1766310000000, "isYou": true }]
 }
 ```
 
 `unitId` (additive) is the unit's stable identity: the first 16 hex digits of the SHA-256 of the lowercase Raspberry Pi serial (the serial itself is never sent), or, on machines without one, a random id of the same shape. Either way it is computed once and kept in `babelpod.config.json`, so it cannot change later. It survives restarts and renaming, so clients can use it to recognise a unit; it also appears in `state.config.unitId`. It is read-only (`setConfig` ignores it). Clients should treat it as an opaque string and tolerate its absence on older servers. It is an identifier, not a secret: it is broadcast on the LAN (state and mDNS), so nothing may authenticate with it. A cloned SD card keeps the original id.
 
-Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11). `inputGainDb` (v1.1) is present only when the server has software input gain — see [Input Gain & Level Meter](#input-gain--level-meter-v11).
+Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11). `inputGainDb` (v1.1) is present only when the server has software input gain — see [Input Gain & Level Meter](#input-gain--level-meter-v11). `clients` (v1.1) is the paired-client list, sent to every connection in both `authMode`s — see [`clients`](#clients-v11).
 
 ### `inputs`
 
@@ -121,6 +122,16 @@ Sent when session ownership changes. The owner is the only client allowed to mak
 ```json
 { "owner": "socket-id" }
 ```
+
+### `clients` (v1.1)
+
+The paired-client list ([Authentication](#authentication-v11)), in pairing order. Also in `state.clients`. Sent to every connection whenever the list changes: a client pairs ([`POST /api/pair`](#pairing-post-apipair)) or is revoked ([`revokeClient`](#revokeclient-v11)). A change to a last-used time alone sends nothing, so `lastUsedAt` may be stale until the next update.
+
+```json
+{ "clients": [{ "id": "3f9a0c1d2e4b5a69", "label": "Ben's iPhone", "createdAt": 1766300000000, "lastUsedAt": null, "isYou": false }] }
+```
+
+`id` is 16 hex digits; `label` is the cleaned label; `createdAt` and `lastUsedAt` are milliseconds since the epoch (`lastUsedAt` is `null` until the client first connects with its token). `isYou` is `true` only on the entry for the paired client this connection presented a token for, so each connection gets its own copy. Neither a token nor its hash is ever sent. It is sent in both modes: in `required` mode every connection is a paired client; in `off` mode anyone can control the box anyway, and an owner must be able to see and clear the list.
 
 ### `status`
 
@@ -237,6 +248,29 @@ The server broadcasts a `status` (`"Restarting <displayName>…"`), releases eve
 
 Availability: on Linux the command is `sudo -n systemctl reboot`, which needs passwordless sudo for the service user (true on the Pi). Elsewhere `canRebootHost` is absent unless `BABEL_REBOOT_COMMAND` is set, which also overrides the command (the API tests use it to run a harmless marker command). Setting `BABEL_REBOOT_COMMAND` to an empty string turns reboot off even on Linux: `canRebootHost` is absent (clients treat that as unsupported) and `rebootHost` is ignored. The firmware image does this, because its sandboxed service has no sudo.
 
+### `revokeClient` (v1.1)
+
+Remove a paired client, by its id from [`clients`](#clients-v11).
+
+```json
+{ "id": "3f9a0c1d2e4b5a69" }
+```
+
+Who may send it:
+
+- **`authMode` `required`:** the session owner, and only if its own connection is still a paired client (checked when the event arrives). Otherwise the sender gets `serverError` `Pair this device before removing paired clients.`
+- **`authMode` `off`:** any session owner, paired or not, so an owner that has not paired can still clear a full list of 32.
+- Anyone else: ignored, like every owner-only command.
+
+A payload without a non-empty string `id` gets `serverError` `Choose a paired client to remove.`; an id that is not paired (already revoked, or never was) gets `That client is no longer paired.`; if `clients.json` cannot be written, `The client could not be removed.` and nothing changes. Each of these goes to the sender only.
+
+On success the client's token stops working at once, and the server logs its label and id (never the token). Then:
+
+- **`required`:** every connection that presented that client's token is disconnected; reconnecting with it gets `connect_error` `unauthorized`. If one of them was the session owner, ownership is released exactly as when an owner disconnects (`session` to everyone else). An owner may revoke their own client, and is then disconnected.
+- **`off`:** those connections stay up but are no longer paired: `isYou` is `false` for them, and they can no longer change `authMode` until they pair again and reconnect.
+
+Every remaining connection then receives a [`clients`](#clients-v11) event with the new list.
+
 ### `takeover`
 
 Claim session ownership. No payload required.
@@ -318,7 +352,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 
 **Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load a broken pair is kept as stored and warned about (see below).
 
-**Loading the config file is lenient.** The table is enforced strictly on `setConfig`. When `babelpod.config.json` loads, an upgrade keeps what an older version accepted (see "Values from older versions" below); a value that is unusable falls back to its default **in memory only**, with one warning per key. The file is not rewritten because of it; it changes only when a client next saves settings. Startup saves (`unitId`, a default `displayName`) write only the keys they add, merged into the file's parsed contents; the file is re-serialised (formatting is normalised), not kept byte-for-byte, but no stored value changes. The input gain save (`setInputGain`) and plug commissioning persist only their own key the same way; only a `setConfig` save rewrites the whole file. A rejected `setConfig` value is silently ignored (no error event); clients should enforce these ranges.
+**Loading the config file is lenient.** The table is enforced strictly on `setConfig`. When `babelpod.config.json` loads, an upgrade keeps what an older version accepted (see "Values from older versions" below); a value that is unusable falls back to its default **in memory only**, with one warning per key. The file is not rewritten because of it; it changes only when a client next saves settings. Startup saves (`unitId`, a default `displayName`) write only the keys they add, merged into the file's parsed contents; the file is re-serialised (formatting is normalised), not kept byte-for-byte, but no stored value changes. The input gain save (`setInputGain`) and plug commissioning persist only their own key the same way; only a `setConfig` save rewrites the whole file. A rejected `setConfig` value is not saved and the sender gets a `serverError` (see "Rejection feedback" above); clients should still enforce these ranges so it rarely happens.
 
 ##### Values from older versions
 
@@ -392,7 +426,7 @@ Design: `docs/auth-design.md`. `authMode` in `babelpod.config.json` (`"off"` or 
 
 **Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). Also [`POST /api/pair`](#pairing-post-apipair). There are no other HTTP routes; state and control are only on the Socket.IO connection.
 
-**Paired clients** are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
+**Paired clients** are listed to every connection in [`clients`](#clients-v11) and removed with [`revokeClient`](#revokeclient-v11). They are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
 
 ### Recovering from a lockout
 

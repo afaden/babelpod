@@ -1149,7 +1149,21 @@ function buildCleanOutputs() {
   });
 }
 
-function buildStatePayload() {
+// The paired-client list as one socket sees it: never a token or a hash.
+function clientListFor(socket) {
+  return clientTokenStore.listClients().map(({ id, label, createdAt, lastUsedAt }) => (
+    { id, label, createdAt, lastUsedAt, isYou: id === socket.data.clientId }
+  ));
+}
+
+// isYou differs per socket, so each gets its own copy of the list.
+function emitClientsToAll() {
+  for (const connectedSocket of io.sockets.sockets.values()) {
+    connectedSocket.emit('clients', { clients: clientListFor(connectedSocket) });
+  }
+}
+
+function buildStatePayload(socket) {
   const state = {
     version: 1,
     unitId,
@@ -1161,7 +1175,8 @@ function buildStatePayload() {
     volume: computeGroupVolume(),
     config: publicConfig(),
     autoconnectState: autoconnectState.state,
-    inputGainDb: config.inputGainDb
+    inputGainDb: config.inputGainDb,
+    clients: clientListFor(socket)
   };
   // Capability signaling: present only when a plug is commissioned — clients
   // show the turntable power control based on this field's presence
@@ -1517,7 +1532,9 @@ app.get('/', (req, res) => {
   res.sendFile(__dirname + '/index.html');
 });
 
-app.use(createPairingRouter({ clientTokenStore, pairingWindow, authMode: () => config.authMode, log }));
+app.use(createPairingRouter({
+  clientTokenStore, pairingWindow, authMode: () => config.authMode, log, onClientCreated: emitClientsToAll
+}));
 
 // =======================
 // 11) Socket.IO events
@@ -1579,7 +1596,7 @@ io.on('connection', socket => {
     }
   });
 
-  socket.emit('state', buildStatePayload());
+  socket.emit('state', buildStatePayload(socket));
 
   socket.on('setInput', (data) => {
     const devId = data?.id;
@@ -1782,6 +1799,42 @@ io.on('connection', socket => {
     if (config.authMode === 'required' && oldAuthMode !== 'required') {
       disconnectUnpairedSockets();
     }
+  });
+
+  // Removes a paired client. In 'required' mode only a paired owner may (checked
+  // now, not at its handshake), and the client's connections are dropped, which
+  // releases session ownership through the disconnect handler below. In 'off'
+  // mode any owner may, so an unpaired owner can clear a full list; the client's
+  // connections stay up but are no longer paired.
+  socket.on('revokeClient', (data) => {
+    if (socket.id !== sessionOwner) return;
+    if (config.authMode === 'required' && !isPairedClient(socket.data.clientId, clientTokenStore)) {
+      socket.emit('serverError', { message: 'Pair this device before removing paired clients.' });
+      return;
+    }
+    const id = data?.id;
+    if (typeof id !== 'string' || id.length === 0) {
+      socket.emit('serverError', { message: 'Choose a paired client to remove.' });
+      return;
+    }
+    let revoked;
+    try {
+      revoked = clientTokenStore.revokeClient(id); // logs the label and id
+    } catch (error) {
+      log.error(`Could not revoke paired client ${id}: ${error.message}`);
+      socket.emit('serverError', { message: 'The client could not be removed.' });
+      return;
+    }
+    if (!revoked) {
+      socket.emit('serverError', { message: 'That client is no longer paired.' });
+      return;
+    }
+    const revokedSockets = [...io.sockets.sockets.values()].filter((connectedSocket) => connectedSocket.data.clientId === id);
+    for (const revokedSocket of revokedSockets) {
+      if (config.authMode === 'required') revokedSocket.disconnect(true);
+      else delete revokedSocket.data.clientId;
+    }
+    emitClientsToAll();
   });
 
   socket.on('rebootHost', () => {
