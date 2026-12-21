@@ -6,3 +6,4 @@ coverage
 *.log
 babelpod.config.json
 .matter-storage
+image/work/

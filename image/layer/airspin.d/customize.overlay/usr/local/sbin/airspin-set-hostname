@@ -1,14 +1,15 @@
 #!/bin/sh
 # First-boot step: name the unit airspin-XXXX. XXXX is the app's own derivation,
 # lib/unitIdentity.js: unit id = first 16 hex of sha256(lowercase Pi serial),
-# suffix = its last 4 characters. Uses the app's CLI once PR 43 is merged
+# suffix = its last 4 characters. Uses the app's CLI
 # (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`; exit 1 = no usable
-# serial, leave the hostname alone) and the same derivation in shell until then,
-# or if the CLI fails some other way or prints something but 4 lowercase hex. Idempotent: does nothing once the
-# hostname is already airspin-XXXX.
+# serial, leave the hostname alone) and, only if the CLI is missing, fails some
+# other way or prints something but 4 lowercase hex, the same derivation in
+# shell. Idempotent: does nothing once the hostname is already airspin-XXXX.
 #
 # Usage: airspin-set-hostname
-#        airspin-set-hostname --shell-suffix-for <serial>   print the shell suffix (used by the smoke test)
+#        airspin-set-hostname --suffix-from-cpuinfo <file>   print the suffix this script would choose (smoke test)
+#        airspin-set-hostname --shell-suffix-for <serial>    print the shell-derived suffix (smoke test)
 set -eu
 
 # Shell derivation: sha256 of the lowercase serial, characters 13-16 of the hex
@@ -27,39 +28,45 @@ valid_serial() {
   return 1  # all zeros
 }
 
-if [ "${1:-}" = --shell-suffix-for ]; then
-  valid_serial "${2:?serial required}" || { echo "invalid serial" >&2; exit 1; }
-  shell_suffix "$2"
-  exit 0
-fi
+# Prints the suffix for the serial in cpuinfo file $1. Returns 1 if there is no
+# usable serial (leave the hostname alone).
+choose_suffix() {
+  serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' "$1" | head -n 1)
+  valid_serial "$serial" || return 1
+  suffix=
+  if [ -f /opt/babelpod/lib/unitIdentity.js ]; then
+    status=0
+    suffix=$(/usr/local/bin/node /opt/babelpod/lib/unitIdentity.js --hostname-suffix --cpuinfo "$1" 2>/dev/null) || status=$?
+    [ "$status" -ne 1 ] || return 1
+  fi
+  case $suffix in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) suffix=$(shell_suffix "$serial") ;;
+  esac
+  echo "$suffix"
+}
+
+case ${1:-} in
+  --shell-suffix-for)
+    valid_serial "${2:?serial required}" || { echo "invalid serial" >&2; exit 1; }
+    shell_suffix "$2"
+    exit 0
+    ;;
+  --suffix-from-cpuinfo)
+    choose_suffix "${2:?cpuinfo file required}"
+    exit $?
+    ;;
+esac
 
 current=$(cat /etc/hostname)
 case $current in
   airspin-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) exit 0 ;;
 esac
 
-serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
-if ! valid_serial "$serial"; then
-  echo "airspin-set-hostname: no valid serial in /proc/cpuinfo, keeping $current" >&2
+if ! suffix=$(choose_suffix /proc/cpuinfo); then
+  echo "airspin-set-hostname: no usable serial, keeping $current" >&2
   exit 0
 fi
-
-suffix=
-if [ -f /opt/babelpod/lib/unitIdentity.js ]; then
-  # The CLI reads /proc/cpuinfo itself, so no --cpuinfo is needed. Exit 1 means
-  # it found no usable serial: leave the hostname alone. Any other failure
-  # (node missing, crash) falls through to the shell derivation.
-  status=0
-  suffix=$(/usr/local/bin/node /opt/babelpod/lib/unitIdentity.js --hostname-suffix 2>/dev/null) || status=$?
-  if [ "$status" -eq 1 ]; then
-    echo "airspin-set-hostname: unitIdentity CLI found no usable serial, keeping $current" >&2
-    exit 0
-  fi
-fi
-case $suffix in
-  [0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-  *) suffix=$(shell_suffix "$serial") ;;
-esac
 name="airspin-$suffix"
 
 echo "$name" > /etc/hostname

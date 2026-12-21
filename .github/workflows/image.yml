@@ -1,0 +1,71 @@
+name: Firmware image
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'image/**'
+      - '.github/workflows/image.yml'
+
+# Read-only everywhere. The image is a workflow artifact only: publishing one on
+# a release is a public feature release and waits for a deliberate decision.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Native arm64: the image's own binaries run during the build, no emulation
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Smoke test cleanup guard
+        run: sudo image/smoke-test.sh --self-test
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.0-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build image
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          sudo chmod o+x /home/runner
+          sudo apt-get update
+          start=$(date +%s)
+          image/build.sh "$VERSION"
+          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -o pipefail
+          sudo image/smoke-test.sh "image/work/airspin-$VERSION.img.xz" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Image size
+        run: ls -lh image/work/*.img.xz | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: airspin-${{ steps.version.outputs.value }}
+          path: image/work/airspin-${{ steps.version.outputs.value }}.img.xz
+          retention-days: 7
+          compression-level: 0
