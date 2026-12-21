@@ -394,8 +394,6 @@ describe('Autoconnect State Machine', () => {
   const DETECT_SUSTAIN_MS = 250;
   const SILENCE_TIMEOUT_MS = 300000;
 
-  let autoplayState;
-
   function createState(initialState = 'idle') {
     return {
       state: initialState,

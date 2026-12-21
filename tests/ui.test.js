@@ -32,7 +32,6 @@ function loadUi() {
     once: (e, cb) => { (handlers[e] = handlers[e] || []).push(cb); },
     emit: (e, d) => { emitted.push({ event: e, data: d }); },
   });
-  // eslint-disable-next-line no-eval
   (0, eval)(appScript);
 }
 
