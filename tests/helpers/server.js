@@ -60,11 +60,20 @@ function waitForOutput(server, text, { startingAt = 0, timeoutMilliseconds = DEF
   });
 }
 
-// Spawns the server on `port`. `environment` is merged over process.env; a
-// value of undefined removes that variable. `dataDirectory` undefined leaves
-// BABELPOD_DATA_DIR unset.
+// Spawns the server on `port`. By default it does not advertise _babelpod._tcp
+// on the LAN and logs at info level. `environment` is merged over process.env
+// and those defaults; a value of undefined removes that variable.
+// `dataDirectory` undefined leaves BABELPOD_DATA_DIR unset.
 function spawnServer({ port, dataDirectory, environment = {}, workingDirectory, script = SERVER_SCRIPT }) {
-  const childEnvironment = { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory, ...environment };
+  const childEnvironment = {
+    ...process.env,
+    BABEL_PORT: String(port),
+    DISABLE_PCM: '1',
+    BABELPOD_DATA_DIR: dataDirectory,
+    BABELPOD_DISABLE_MDNS_ADVERTISE: '1',
+    LOG_LEVEL: 'info',
+    ...environment
+  };
   Object.keys(childEnvironment).forEach((key) => childEnvironment[key] === undefined && delete childEnvironment[key]);
   const child = spawn(process.execPath, [script], { env: childEnvironment, cwd: workingDirectory, stdio: ['pipe', 'pipe', 'pipe'] });
   const output = { stdout: '', stderr: '', exit: null };

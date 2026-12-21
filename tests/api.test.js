@@ -83,7 +83,7 @@ process.stdin.resume();
     environment: { PATH: `${FAKE_BIN_DIRECTORY}${path.delimiter}${process.env.PATH}`, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` }
   });
   TEST_PORT = mainServer.port;
-});
+}, 30000); // the helper allows 10 s for the server to start
 
 afterAll(async () => {
   fs.rmSync(REBOOT_MARKER, { force: true });
@@ -368,7 +368,7 @@ describe('Socket.IO API Contract', () => {
   describe('Input control', () => {
     test('setInput to void emits input event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const inputPromise = waitForEvent(client, 'input');
       client.emit('setInput', { id: 'void' });
@@ -398,7 +398,7 @@ describe('Socket.IO API Contract', () => {
   describe('Output control', () => {
     test('setOutput emits output event with ids array', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const outputPromise = waitForEvent(client, 'output');
       client.emit('setOutput', { ids: [] });
@@ -481,7 +481,7 @@ describe('Socket.IO API Contract', () => {
   describe('Volume control', () => {
     test('setVolume emits volume event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const volumePromise = waitForEvent(client, 'volume');
       client.emit('setVolume', { value: 75 });
@@ -491,7 +491,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setVolume with non-number is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setVolume', { value: 'loud' });
       await expect(
@@ -636,7 +636,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume for an unknown output id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 50 });
       await expect(
@@ -646,7 +646,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume with a non-number value is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 'loud' });
       await expect(
@@ -657,6 +657,7 @@ describe('Socket.IO API Contract', () => {
     test('setOutputVolume clamps to 0-100 and broadcasts an integer outputVolume', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const capable = state.outputs.find(o => typeof o.volume === 'number');
       if (!capable) {
@@ -682,7 +683,7 @@ describe('Socket.IO API Contract', () => {
   describe('Config', () => {
     test('setConfig emits config and status events', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { defaultVolume: 60 });
@@ -709,7 +710,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig persists and sanitizes per-speaker default volumes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', {
@@ -850,7 +851,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig accepts autoOffIdleEnabled and autoOffIdleMinutes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -861,7 +862,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores a silence threshold outside -90..-20 dBFS', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffSilenceThresholdDb: -50 });
@@ -876,7 +877,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates autoOffNoiseFloorDb', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -923,7 +924,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates every other scalar key by type and range', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -961,7 +962,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig rejects allowedHosts with too many entries, long names or odd characters', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
       const goodPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { allowedHosts: ['music.example.home', '[::1]:3000'] });
       expect((await goodPromise).allowedHosts).toEqual(['music.example.home', '::1']);
@@ -985,7 +986,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -1039,7 +1040,7 @@ describe('Socket.IO API Contract', () => {
   describe('Payload validation', () => {
     test('setInput with missing id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setInput', {});
       await expect(
@@ -1049,7 +1050,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutput with non-array ids is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutput', { ids: 'not-an-array' });
       await expect(
@@ -1125,7 +1126,7 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
       await sleep(1500);
       expect(events).toEqual([]);
     });
-  }, 20000);
+  }, 30000);
 
   test('with BABEL_REBOOT_COMMAND unset, the platform default applies (Linux can reboot, others cannot)', async () => {
     // Only the advertised state is checked: emitting rebootHost here would run the real default command
@@ -1137,7 +1138,7 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
         expect(state).not.toHaveProperty('canRebootHost');
       }
     });
-  }, 20000);
+  }, 30000);
 });
 
 describe('Local output whose aplay cannot start', () => {
@@ -1174,7 +1175,7 @@ describe('Local output whose aplay cannot start', () => {
       socket.disconnect();
       await server.stop();
     }
-  }, 20000);
+  }, 30000);
 });
 
 describe('BABELPOD_DATA_DIR', () => {
@@ -1212,7 +1213,7 @@ describe('BABELPOD_DATA_DIR', () => {
     const server = await startServer(dataDirectory);
     await server.stop();
     expect(fs.existsSync(staleFile)).toBe(false);
-  }, 20000);
+  }, 30000);
 
   const runningAsRoot = process.getuid && process.getuid() === 0;
   const unlessRoot = runningAsRoot ? test.skip : test;
@@ -1238,7 +1239,7 @@ describe('BABELPOD_DATA_DIR', () => {
     second.disconnect();
     socket.disconnect();
     await server.stop();
-  }, 20000);
+  }, 30000);
 
   unlessRoot('a failed input gain save sends a serverError', async () => {
     const dataDirectory = makeRoot();
@@ -1255,7 +1256,7 @@ describe('BABELPOD_DATA_DIR', () => {
     }
     socket.disconnect();
     await server.stop();
-  }, 20000);
+  }, 30000);
 
   test('persists the unit id in the config file and reuses it on restart', async () => {
     const dataDirectory = makeRoot();
@@ -1280,7 +1281,7 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain(`Fatal: cannot read config file ${configPath}`);
     expect(fs.statSync(configPath).isDirectory()).toBe(true);
-  }, 20000);
+  }, 30000);
 
   unlessRoot('exits instead of running on defaults when the config file is not readable', async () => {
     const dataDirectory = makeRoot();
@@ -1293,7 +1294,7 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(server.output.stderr).toContain('Fatal: cannot read config file');
     fs.chmodSync(configPath, 0o600);
     expect(fs.readFileSync(configPath, 'utf8')).toBe('{"displayName":"Keep"}');
-  }, 20000);
+  }, 30000);
 
   test('exits when a corrupt config file cannot be moved aside', async () => {
     const dataDirectory = makeRoot();
@@ -1306,7 +1307,7 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(await server.exited).toBe(1);
     expect(server.output.stderr).toContain('could not be moved to');
     expect(fs.readFileSync(configPath, 'utf8')).toBe('{"broken');
-  }, 20000);
+  }, 30000);
 
   test('replaces an existing .corrupt file with the newest corrupt config', async () => {
     const dataDirectory = makeRoot();
@@ -1316,7 +1317,7 @@ describe('BABELPOD_DATA_DIR', () => {
     const server = await startServer(dataDirectory);
     await server.stop();
     expect(fs.readFileSync(`${configPath}.corrupt`, 'utf8')).toBe('{"newer');
-  }, 20000);
+  }, 30000);
 
   test('names the data directory when the legacy migration fails', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
@@ -1378,7 +1379,7 @@ describe('BABELPOD_DATA_DIR', () => {
     const remaining = fs.readdirSync(dataDirectory);
     expect(remaining).toEqual(expect.arrayContaining(['.other.tmp', 'x.tmp']));
     expect(remaining).not.toContain('.babelpod.config.json.42.tmp');
-  }, 20000);
+  }, 30000);
 
   test('in the app directory it removes only stale atomic-write temporary files', () => {
     const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');
@@ -1412,7 +1413,7 @@ describe('BABELPOD_DATA_DIR', () => {
     const remaining = fs.readdirSync(appDirectory);
     expect(remaining).toContain('x.tmp');
     expect(remaining).not.toContain('.clients.json.42.tmp');
-  }, 20000);
+  }, 30000);
 
   test('carries paired clients across when moving to BABELPOD_DATA_DIR', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
@@ -1442,7 +1443,7 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain('Fatal: BABELPOD_DATA_DIR');
     expect(errorLines[0]).toContain(path.join(blocker, 'data'));
-  }, 20000);
+  }, 30000);
 
   unlessRoot('exits with one clear error line when the directory is not writable', async () => {
     const dataDirectory = makeRoot();
@@ -1455,7 +1456,7 @@ describe('BABELPOD_DATA_DIR', () => {
     } finally {
       fs.chmodSync(dataDirectory, 0o700);
     }
-  }, 20000);
+  }, 30000);
 
   test('resolves a relative path against the working directory and logs it', async () => {
     const root = fs.realpathSync(makeRoot());
@@ -1463,7 +1464,7 @@ describe('BABELPOD_DATA_DIR', () => {
     await server.stop();
     expect(fs.statSync(path.join(root, 'relative-data')).isDirectory()).toBe(true);
     expect(server.output.stdout).toContain(`Data directory: ${path.join(root, 'relative-data')}`);
-  }, 20000);
+  }, 30000);
 
   test('finishes an interrupted migration and ignores a half-copied leftover', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');

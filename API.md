@@ -563,7 +563,7 @@ Only one client controls BabelPod at a time. The session model works as follows:
 
 ## Service Discovery
 
-BabelPod advertises itself via mDNS/Bonjour as `_babelpod._tcp` on the configured port. Clients can use this to discover servers on the local network without manual configuration.
+BabelPod advertises itself via mDNS/Bonjour as `_babelpod._tcp` on the configured port. Clients can use this to discover servers on the local network without manual configuration. A server started with `BABELPOD_DISABLE_MDNS_ADVERTISE=1` (tests and development; see README) does not advertise, and is reached only by address.
 
 The TXT record carries `id=<unitId>`, the same value as `state.unitId`, so a client can recognise a unit before connecting (and keep recognising it if its display name or IP address changes). Older servers omit the key.
 

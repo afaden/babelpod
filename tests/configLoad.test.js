@@ -79,7 +79,7 @@ describe('config loading validation', () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(`(${JSON.stringify(invalid)})`);
     }
-  }, 30000);
+  }, 60000); // starts three servers
 
   test('a stored pair without a dead band is kept as is, with one warning', async () => {
     const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55 });

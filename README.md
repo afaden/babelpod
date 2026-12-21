@@ -63,6 +63,7 @@ BabelPod supports the following environment variables for configuration:
 - **`BABEL_PORT=3000`**: Set the HTTP server port (default: 3000).
 - **`BABELPOD_DATA_DIR=/path`**: Directory holding `babelpod.config.json` and `.matter-storage` (default: the app directory). Created if missing.
 - **`LOG_LEVEL=info`**: `debug`, `info`, `warn` or `error` (default: `info`). `warn` and `error` also quiet matter.js, but `debug` does not raise it.
+- **`BABELPOD_DISABLE_MDNS_ADVERTISE=1`**: For tests and development. Skips only BabelPod's own `_babelpod._tcp` advertisement, so clients will not discover the server; AirPlay discovery still runs. Only the value `1` turns it on; any other value, or none, advertises as usual. The server logs one info line saying it is not advertising. The test helper (`tests/helpers/server.js`) sets it for every server it starts.
 - **`MATTER_LOG_LEVEL=info`**: `debug`, `info`, `warn` or `error` for matter.js (the Matter smart plug library) alone. `debug` may log commissioning material (pairing codes, passcodes, discriminators), which BabelPod cannot redact, so use it only briefly and do not share the logs.
 
 Example:

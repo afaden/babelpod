@@ -275,7 +275,8 @@ describe('setConfig and authMode', () => {
   test('a paired owner turns auth on, which drops tokenless connections, then turns it off again', async () => {
     const dataDirectory = makeDataDirectory();
     const { token } = createClientTokenStore({ directory: dataDirectory, logger: silentLogger }).createClient('Owner');
-    const server = await startServer(dataDirectory);
+    // Advertises, unlike the helper's default, to check the TXT record follows authMode
+    const server = await startServer(dataDirectory, { BABELPOD_DISABLE_MDNS_ADVERTISE: undefined });
     const sockets = [];
     try {
       const observer = await connectAsObserver(server.port);
@@ -302,6 +303,42 @@ describe('setConfig and authMode', () => {
       expect(server.output.stdout + server.output.stderr).not.toContain(token);
     } finally {
       sockets.forEach((socket) => socket.disconnect());
+      await server.stop();
+    }
+  });
+
+  test('with BABELPOD_DISABLE_MDNS_ADVERTISE=1 the server serves, says so once, and renames and auth changes skip the advertisement', async () => {
+    const dataDirectory = makeDataDirectory();
+    const { token } = createClientTokenStore({ directory: dataDirectory, logger: silentLogger }).createClient('Owner');
+    // debug, so a fallback that started an advertisement would show in the log
+    const server = await startServer(dataDirectory, { BABELPOD_DISABLE_MDNS_ADVERTISE: '1', LOG_LEVEL: 'debug' });
+    let owner;
+    try {
+      expect((await get(server.port, '/')).statusCode).toBe(200);
+      owner = await connectAsOwner(server.port, { auth: { token } });
+      expect((await sendConfig(owner, { displayName: 'Renamed Box' })).displayName).toBe('Renamed Box');
+      expect((await sendConfig(owner, { authMode: 'required' })).authMode).toBe('required');
+      expect((await sendConfig(owner, { authMode: 'off' })).authMode).toBe('off');
+      expect((await attemptConnection(server.port)).state.config.displayName).toBe('Renamed Box');
+
+      const log = server.output.stdout + server.output.stderr;
+      expect(log.split('[mdns] Not advertising _babelpod._tcp').length - 1).toBe(1);
+      expect(log).not.toContain('[mdns] Advertising');
+      expect(log).not.toContain('Advertising BabelPod service');
+      expect(log).not.toMatch(/Error (renaming the advertisement|updating the advertisement)/);
+    } finally {
+      owner?.disconnect();
+      await server.stop();
+    }
+  });
+
+  test('BABELPOD_DISABLE_MDNS_ADVERTISE=0 still advertises', async () => {
+    // debug, so the start of the advertisement shows in the log
+    const server = await startServer(makeDataDirectory(), { BABELPOD_DISABLE_MDNS_ADVERTISE: '0', LOG_LEVEL: 'debug' });
+    try {
+      await server.waitForOutput('Advertising BabelPod service');
+      expect(server.output.stdout + server.output.stderr).not.toContain('Not advertising');
+    } finally {
       await server.stop();
     }
   });

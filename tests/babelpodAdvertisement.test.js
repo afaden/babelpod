@@ -1,4 +1,4 @@
-const { babelpodTxtRecord, updateAdvertisedTxtRecord, renameAdvertisement } = require('../lib/babelpodAdvertisement');
+const { babelpodTxtRecord, updateAdvertisedTxtRecord, renameAdvertisement, isAdvertisingDisabled } = require('../lib/babelpodAdvertisement');
 
 describe('babelpodTxtRecord', () => {
   test('keeps the existing keys and adds auth from authMode', () => {
@@ -103,5 +103,14 @@ describe('renameAdvertisement', () => {
     expect(goodbye.answer.every((record) => record.ttl === 0)).toBe(true);
     expect(pointerTo(announcement)).toMatchObject({ data: 'New._babelpod._tcp.local', ttl: 3600 });
     expect(announcement.answer.find((record) => record.port === 3000)).toMatchObject({ name: 'New._babelpod._tcp.local', target: 'New.local' });
+  });
+});
+
+describe('isAdvertisingDisabled', () => {
+  test('only the exact value 1 turns the advertisement off', () => {
+    expect(isAdvertisingDisabled('1')).toBe(true);
+    for (const value of [undefined, '', '0', 'true', 'yes', ' 1', '01']) {
+      expect(isAdvertisingDisabled(value)).toBe(false);
+    }
   });
 });

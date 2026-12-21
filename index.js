@@ -20,7 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
-const { babelpodTxtRecord, updateAdvertisedTxtRecord, renameAdvertisement } = require('./lib/babelpodAdvertisement');
+const { babelpodTxtRecord, updateAdvertisedTxtRecord, renameAdvertisement, isAdvertisingDisabled } = require('./lib/babelpodAdvertisement');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { createLogger, logRedacted, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
@@ -1409,7 +1409,12 @@ discoveryWatchdog.start();
 // ============ Advertise BabelPod service
 let advertise = null;
 const advertisedName = () => config.displayName || hostname().replace('.local', '');
+// BABELPOD_DISABLE_MDNS_ADVERTISE=1 (tests and development) skips only this
+// advertisement, so a test server is not announced on the LAN; AirPlay
+// discovery still runs. Any other value, or none, advertises as usual.
+const advertisingDisabled = isAdvertisingDisabled(process.env.BABELPOD_DISABLE_MDNS_ADVERTISE);
 function advertiseService() {
+  if (advertisingDisabled) return;
   try {
     const p = Number(process.env.BABEL_PORT || 3000);
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
@@ -1441,7 +1446,8 @@ function updateAdvertisementTxtRecord() {
     log.error("Error updating the advertisement's TXT record:", err);
   }
 }
-advertiseService();
+if (advertisingDisabled) log.info('[mdns] Not advertising _babelpod._tcp (BABELPOD_DISABLE_MDNS_ADVERTISE=1)');
+else advertiseService();
 
 // =======================
 // 9) Sync outputs
