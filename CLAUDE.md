@@ -22,8 +22,9 @@ The server runs on a **Raspberry Pi Zero 2 W** (ARM64, 512MB RAM, Debian/Trixie)
 - **Syntax check:** `node -c index.js`
 - **Stale-lockfile check (CI):** `npm install --package-lock-only --ignore-scripts --no-audit --no-fund && git diff --exit-code package-lock.json` (npm ci ignores lock entries package.json no longer uses)
 - **Firmware image (arm64 Debian/Ubuntu host, sudo, ~15 GB):** `image/build.sh <version>` then `sudo image/smoke-test.sh image/work/airspin-<version>.img.xz`; see `image/README.md`. CI (`.github/workflows/image.yml`) runs it only for changes under `image/`.
+- **Unit hardening check:** `image/check-unit-security.sh <unit file> [max score, default 4.0]` parses `systemd-analyze security --offline` and fails above the maximum (systemd 255's own `--threshold` does not fail). CI runs it on the image unit and requires the unhardened top-level unit to fail.
 - **Streaming test (CI, no hardware):** `.github/workflows/streaming.yml` runs on every PR. It streams a stereo tone from the real server to a shairport-sync container and checks level, frequency, per-channel purity and gaps for AirPlay 1. AirPlay 2 is handshake-only (shairport-sync refuses NTP-timed AirPlay 2 audio), so it says nothing about HomePod or Apple TV behaviour. To run it locally, start a receiver container as the workflow does, then `node tests/streaming/run.js` with the `STREAMING_*` variables documented at the top of that file (`STREAMING_STOP_CONTAINER=1` removes the container afterwards).
-- **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning), `BABELPOD_DATA_DIR=/path` (where `babelpod.config.json` and `.matter-storage` live; default: the app directory), `LOG_LEVEL=debug|info|warn|error` (default `info`; also sets the matter.js log level)
+- **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning), `BABELPOD_DATA_DIR=/path` (where `babelpod.config.json` and `.matter-storage` live; default: the app directory), `LOG_LEVEL=debug|info|warn|error` (default `info`; `warn`/`error` also quiet matter.js, but `debug` does not raise it: use `MATTER_LOG_LEVEL`); `MATTER_LOG_LEVEL=debug|info|warn|error` (matter.js's own level, capped at `info` unless set; `debug` may log commissioning material that BabelPod cannot redact); `BABEL_REBOOT_COMMAND=<cmd>` (overrides the host reboot command; empty turns reboot off and leaves `canRebootHost` absent, as the firmware image does)
 
 ## Deployment
 
@@ -52,6 +53,8 @@ The web UI is a single file (`index.html`). `image/` builds the AirSpin firmware
 - **Unit id:** `unitId` is the first 16 hex digits of the SHA-256 of the Pi serial (random on machines without one), persisted in the config. It is an identifier broadcast on the LAN, not a secret; never authenticate with it. Default display name on a stock hostname is `AirSpin-XXXX`.
 - **Inputs:** Bluetooth input and `bluetoothctl` were removed; inputs are ALSA devices. Software input gain (0 to +42 dB, default 0) applies to the capture stream.
 - **Auto-off:** silence auto-off and the idle limit both default to off (`autoOffEnabled`, `autoOffIdleEnabled`), so upgrading never adds a power cut.
+- **Logging:** never log a config object or client payload directly; use `logRedacted` (`lib/logger.js`). No secret (Matter pairing code, passwords, tokens) may reach a log at any level or be sent to clients.
+- **Two unit files:** the image unit (`image/layer/airspin.d/customize.overlay/etc/systemd/system/babelpod.service`) is sandboxed (`ProtectSystem=strict`, `ReadWritePaths=/data`, ALSA devices only, `SystemCallFilter=@system-service`) and `/opt/babelpod` is root-owned, so the service may write only under the data directory. The top-level `babelpod.service` (existing installs) is not sandboxed. A real boot under the sandbox is not verified until the image boot test exists.
 
 ### Audio Pipeline
 
