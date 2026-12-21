@@ -599,6 +599,115 @@ describe('Socket.IO API Contract', () => {
       }
     });
 
+    test('setConfig validates autoOffNoiseFloorDb', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+
+      const setConfig = async (payload) => {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', payload);
+        return configPromise;
+      };
+
+      // Both in one payload, valid: dead band of 20 dB
+      let config = await setConfig({ autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -70 });
+      expect(config.autoOffSilenceThresholdDb).toBe(-50);
+      expect(config.autoOffNoiseFloorDb).toBe(-70);
+
+      // Not a finite number in -90..-30
+      for (const invalid of ['-65', null, NaN, {}, -91, -29, 0]) {
+        config = await setConfig({ autoOffNoiseFloorDb: invalid });
+        expect(config.autoOffNoiseFloorDb).toBe(-70);
+      }
+
+      // At, above or within 3 dB below the threshold: no usable dead band
+      for (const noDeadBand of [-47, -48, -49, -50, -40]) {
+        config = await setConfig({ autoOffNoiseFloorDb: noDeadBand });
+        expect(config.autoOffNoiseFloorDb).toBe(-70);
+      }
+
+      // A threshold that closes the gap to the stored floor is rejected too
+      config = await setConfig({ autoOffSilenceThresholdDb: -72 });
+      expect(config.autoOffSilenceThresholdDb).toBe(-50);
+
+      // A payload whose pair has no dead band changes neither field
+      config = await setConfig({ autoOffSilenceThresholdDb: -60, autoOffNoiseFloorDb: -58, autoOffSilenceMinutes: 12 });
+      expect(config.autoOffSilenceThresholdDb).toBe(-50);
+      expect(config.autoOffNoiseFloorDb).toBe(-70);
+      expect(config.autoOffSilenceMinutes).toBe(12);
+
+      // Moving the pair together works, and exactly 3 dB is allowed
+      config = await setConfig({ autoOffSilenceThresholdDb: -80, autoOffNoiseFloorDb: -83 });
+      expect(config.autoOffSilenceThresholdDb).toBe(-80);
+      expect(config.autoOffNoiseFloorDb).toBe(-83);
+
+      // Restore sensible values for later tests
+      config = await setConfig({ autoOffSilenceThresholdDb: -43, autoOffNoiseFloorDb: -62 });
+      expect(config.autoOffNoiseFloorDb).toBe(-62);
+    });
+
+    test('setConfig validates every other scalar key by type and range', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+
+      const setConfig = async (payload) => {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', payload);
+        return configPromise;
+      };
+
+      const good = await setConfig({
+        displayName: 'Valid Name', defaultInputId: 'plughw:1,0', defaultOutputIds: ['air:Kitchen'],
+        defaultVolume: 40, autoconnectEnabled: true, autoconnectThreshold: 0.02,
+        autoOffEnabled: false, autoOffSilenceMinutes: 20
+      });
+      expect(good.displayName).toBe('Valid Name');
+      expect(good.defaultVolume).toBe(40);
+
+      const bad = await setConfig({
+        displayName: 'x'.repeat(65), defaultInputId: 5, defaultOutputIds: ['ok', 7],
+        defaultVolume: 101, autoconnectEnabled: 'yes', autoconnectThreshold: 0,
+        autoOffEnabled: 1, autoOffSilenceMinutes: 0
+      });
+      expect(bad.displayName).toBe('Valid Name');
+      expect(bad.defaultInputId).toBe('plughw:1,0');
+      expect(bad.defaultOutputIds).toEqual(['air:Kitchen']);
+      expect(bad.defaultVolume).toBe(40);
+      expect(bad.autoconnectEnabled).toBe(true);
+      expect(bad.autoconnectThreshold).toBe(0.02);
+      expect(bad.autoOffEnabled).toBe(false);
+      expect(bad.autoOffSilenceMinutes).toBe(20);
+
+      for (const volume of [-1, '50', NaN, null]) {
+        expect((await setConfig({ defaultVolume: volume })).defaultVolume).toBe(40);
+      }
+      expect((await setConfig({ defaultInputId: null })).defaultInputId).toBeNull();
+    });
+
+    test('setConfig rejects allowedHosts with too many entries, long names or odd characters', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+      const goodPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: ['music.example.home', '[::1]:3000'] });
+      expect((await goodPromise).allowedHosts).toEqual(['music.example.home', '::1']);
+
+      const invalidLists = [
+        Array.from({ length: 33 }, (_, index) => `h${index}.home`),
+        ['a'.repeat(254)],
+        ['bad host'],
+        ['a/b.home']
+      ];
+      for (const invalid of invalidLists) {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', { allowedHosts: invalid });
+        const config = await configPromise;
+        expect(config.allowedHosts).toEqual(['music.example.home', '::1']);
+      }
+      const resetPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: [] });
+      await resetPromise;
+    });
+
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
       await waitForEvent(client, 'state');

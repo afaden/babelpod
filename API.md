@@ -268,7 +268,51 @@ Update instance configuration. Partial updates allowed — only fields present a
 
 `allowedHosts` (v1.1) is an array of extra host names the server accepts in the `Host` header, for people who reach the box by a custom DNS name. It is validated: anything other than an array of strings is ignored; entries are trimmed and lowercased. See [Request origin checks](#request-origin-checks-v11).
 
-The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). `autoOffIdleEnabled` (boolean, default `false`, so upgrading never adds a power cut) and `autoOffIdleMinutes` (integer 15–240, default `30`) configure the idle limit described under [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11); invalid values are ignored and the previous value is kept (the same checks apply when `babelpod.config.json` loads, where an invalid value falls back to its default: `autoOffIdleEnabled` must be a real boolean, and `autoOffSilenceThresholdDb` must be a number from −90 to −20, since a threshold at or above music level would cut the plug mid-record). `autoOffEnabled` remains the master switch for both rules. The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
+The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). `autoOffIdleEnabled` (boolean, default `false`, so upgrading never adds a power cut) and `autoOffIdleMinutes` (integer 15–240, default `30`) configure the idle limit described under [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11); invalid values are ignored and the previous value is kept (see the table below; the same checks apply when `babelpod.config.json` loads, where an invalid value falls back to its default with one warning naming the key and value). A threshold at or above music level would cut the plug mid-record, hence its −20 ceiling. `autoOffEnabled` remains the master switch for both rules. The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
+
+#### `setConfig` field rules
+
+Invalid values are **rejected, never clamped**: that key is ignored and the previous value is kept; other valid keys in the same payload still apply. "Number" means a finite JSON number (no strings, `null`, `NaN`). Clients should enforce the same ranges before sending.
+
+| Key | Rule |
+| --- | --- |
+| `displayName` | string, at most 64 characters (empty allowed) |
+| `defaultInputId` | string of at most 256 characters, or `null` |
+| `defaultOutputIds` | array of at most 64 strings, each at most 256 characters |
+| `defaultVolume` | number, 0–100 |
+| `defaultOutputVolumes` | object of `{ outputId: number }`; entries are rounded and clamped to 0–100, malformed entries dropped |
+| `autoconnectEnabled` | boolean |
+| `autoconnectThreshold` | number, greater than 0 and at most 1 (linear RMS) |
+| `allowedHosts` | array of at most 32 strings, each at most 253 characters of letters, digits, `-`, `_`, `.`, `:` and `[` `]` (IPv6 literals); entries are trimmed, lowercased, ports stripped, blanks dropped; any invalid entry ignores the whole value |
+| `autoOffEnabled` | boolean |
+| `autoOffSilenceMinutes` | integer, 1–240 |
+| `autoOffSilenceThresholdDb` | number, −90 to −20 dBFS |
+| `autoOffNoiseFloorDb` | number, −90 to −30 dBFS |
+| `autoOffIdleEnabled` | boolean |
+| `autoOffIdleMinutes` | integer, 15–240 |
+
+**Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load a broken pair is kept as stored and warned about (see below).
+
+**Loading the config file is lenient.** The table is enforced strictly on `setConfig`. When `babelpod.config.json` loads, an upgrade keeps what an older version accepted (see "Values from older versions" below); a value that is unusable falls back to its default **in memory only**, with one warning per key. The file is not rewritten because of it; it changes only when a client next saves settings. Startup saves (`unitId`, a default `displayName`) write only the keys they add, merged into the file's parsed contents; the file is re-serialised (formatting is normalised), not kept byte-for-byte, but no stored value changes. A rejected `setConfig` value is silently ignored (no error event); clients should enforce these ranges.
+
+##### Values from older versions
+
+| Key | Accepted on load | Normalised to |
+| --- | --- | --- |
+| `autoconnectEnabled`, `autoOffEnabled` | any value | `true` if truthy (`true`, `1`, `"true"`), else `false` |
+| `defaultVolume`, `autoconnectThreshold`, `autoOffSilenceMinutes`, `autoOffNoiseFloorDb` | numbers or numeric strings | the number |
+| `defaultVolume` | any finite number | clamped to 0–100 |
+| `autoconnectThreshold` | `0` | `0.002` (what the old `\|\| 0.002` fallback gave); above 1 clamps to 1; negative falls back to the default |
+| `autoOffSilenceMinutes` | any finite positive number (0.5 stays 30 s, 1.5 stays 1.5 min, 300 stays 300 min) | kept as stored, no rounding or capping; `0`, a negative or a non-numeric value gives the default 20, as `\|\| 20` did |
+| `autoOffNoiseFloorDb` | any finite number, including the old UI's −90…0 | kept as stored |
+| `autoOffNoiseFloorDb` / `autoOffSilenceThresholdDb` pair | a floor within 3 dB of, or above, the threshold | kept as stored (silence auto-off then never fires), with one warning to fix it the next time these are edited. The pair is checked with the file's own values merged over the defaults |
+| `displayName` | any string | truncated to 64 characters (code points, so an emoji is never split) |
+| `defaultInputId`, `defaultOutputIds` | any string / array of strings | kept (no length caps); non-string entries dropped |
+| `defaultOutputVolumes` | any | kept as stored (only `setConfig` sanitises it) |
+| `allowedHosts` | array of strings | each invalid entry is dropped with its own warning and the valid ones are kept (no 32-entry cap; `_` is allowed); a value that is not an array becomes `[]` |
+| `autoOffSilenceThresholdDb`, `autoOffIdleEnabled`, `autoOffIdleMinutes` | strict, as in the previous version | invalid falls back to the default |
+
+Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
 ### `setAutoconnect`
 

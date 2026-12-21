@@ -28,8 +28,9 @@ const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = 
 const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName, memberDroppedOutMessage } = require('./lib/airplayFailures');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
-  SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
+  SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
+const { validConfigSettings, VALIDATED_CONFIG_KEYS, configFromFile } = require('./lib/configSettings');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
@@ -109,6 +110,8 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
+// The file as the user wrote it. Startup saves add keys to this, never the in-memory fallbacks.
+let configFileContents = {};
 
 // Never run on defaults over a config file we could not read or set aside:
 // the next save would replace it.
@@ -139,15 +142,14 @@ function loadConfig() {
     for (const key of Object.keys(DEFAULT_CONFIG)) {
       if (key in parsed) clean[key] = parsed[key];
     }
-    // Hand-edited values the server would reject over the socket fall back to defaults
-    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
-      if (key in clean && !(key in validAutoOffSettings(clean))) {
-        console.warn(`Ignoring invalid ${key} in config file (${JSON.stringify(clean[key])}); using default ${DEFAULT_CONFIG[key]}`);
-        delete clean[key];
-      }
-    }
+    // Normalise what older versions accepted; unusable values fall back to defaults
+    const loadedSettings = configFromFile(clean, DEFAULT_CONFIG, console.warn);
+    for (const key of VALIDATED_CONFIG_KEYS) delete clean[key];
+    Object.assign(clean, loadedSettings);
     config = { ...DEFAULT_CONFIG, ...clean };
-    configHadDisplayName = 'displayName' in clean;
+    // Even a rejected name counts: the file keeps what the user wrote until their next save
+    configHadDisplayName = 'displayName' in parsed;
+    configFileContents = parsed;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     logRedacted(log, "Loaded config:", config);
   } catch (error) {
@@ -221,6 +223,18 @@ const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
 });
 
+// Writes only these keys into the config file as the user left it, so values
+// that were rejected on load stay in the file until a client saves settings.
+function persistStartupKeys(additions) {
+  try {
+    writeFileAtomically(CONFIG_PATH, JSON.stringify({ ...configFileContents, ...additions }, null, 2), console);
+    configFileContents = { ...configFileContents, ...additions };
+    config = { ...config, ...additions };
+  } catch (error) {
+    console.error("Error saving config:", error.message);
+  }
+}
+
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
 let cpuInfoText = '';
 try {
@@ -232,11 +246,11 @@ try {
 // A cloned SD card keeps the old id; that is accepted.
 const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
 if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
-if (shouldPersistUnitId) saveConfig({ unitId });
+if (shouldPersistUnitId) persistStartupKeys({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
   const defaultName = defaultDisplayName(hostname(), unitId);
-  if (defaultName !== config.displayName) saveConfig({ displayName: defaultName });
+  if (defaultName !== config.displayName) persistStartupKeys({ displayName: defaultName });
 }
 
 // =======================
@@ -1642,9 +1656,10 @@ io.on('connection', socket => {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
     }
 
-    // Idle limit and threshold settings: drop anything invalid, keep the previous value
-    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
-      if (key in filtered && !(key in validAutoOffSettings(filtered))) delete filtered[key];
+    // Drop anything invalid (see validConfigSettings), keeping the previous value
+    const validSettings = validConfigSettings(filtered, config);
+    for (const key of VALIDATED_CONFIG_KEYS) {
+      if (key in filtered && !(key in validSettings)) delete filtered[key];
     }
 
     // allowedHosts must be an array of strings; ignore anything else

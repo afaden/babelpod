@@ -761,6 +761,55 @@ describe('validAutoOffSettings', () => {
   });
 });
 
+describe('validAutoOffSettings noise floor, silence minutes and pair rule', () => {
+  const { validAutoOffSettings } = require('../lib/turntable');
+  const current = { autoOffSilenceThresholdDb: -43, autoOffNoiseFloorDb: -62 };
+
+  test('keeps a noise floor in -90..-30 that sits 3 dB or more below the threshold', () => {
+    expect(validAutoOffSettings({ autoOffNoiseFloorDb: -90 }, current)).toEqual({ autoOffNoiseFloorDb: -90 });
+    expect(validAutoOffSettings({ autoOffNoiseFloorDb: -46 }, current)).toEqual({ autoOffNoiseFloorDb: -46 });
+  });
+
+  test('drops a noise floor that is not a finite number in range', () => {
+    for (const floor of [-91, -29, 0, '-62', null, NaN, Infinity, -Infinity, {}, [-62]]) {
+      expect(validAutoOffSettings({ autoOffNoiseFloorDb: floor }, current)).toEqual({});
+    }
+  });
+
+  test('drops a noise floor that leaves less than 3 dB of dead band', () => {
+    for (const floor of [-43, -44, -45, -40]) {
+      expect(validAutoOffSettings({ autoOffNoiseFloorDb: floor }, current)).toEqual({});
+    }
+  });
+
+  test('drops a threshold that would sit within 3 dB of the current noise floor', () => {
+    expect(validAutoOffSettings({ autoOffSilenceThresholdDb: -60 }, current)).toEqual({});
+    expect(validAutoOffSettings({ autoOffSilenceThresholdDb: -59 }, current))
+      .toEqual({ autoOffSilenceThresholdDb: -59 });
+  });
+
+  test('a payload changing both is checked as a pair', () => {
+    expect(validAutoOffSettings({ autoOffSilenceThresholdDb: -70, autoOffNoiseFloorDb: -80 }, current))
+      .toEqual({ autoOffSilenceThresholdDb: -70, autoOffNoiseFloorDb: -80 });
+    expect(validAutoOffSettings({ autoOffSilenceThresholdDb: -70, autoOffNoiseFloorDb: -68 }, current)).toEqual({});
+  });
+
+  test('keeps unrelated valid fields when the pair is rejected', () => {
+    expect(validAutoOffSettings({ autoOffNoiseFloorDb: -40, autoOffSilenceMinutes: 10 }, current))
+      .toEqual({ autoOffSilenceMinutes: 10 });
+  });
+
+  test('validates autoOffEnabled and autoOffSilenceMinutes', () => {
+    expect(validAutoOffSettings({ autoOffEnabled: true, autoOffSilenceMinutes: 1 }))
+      .toEqual({ autoOffEnabled: true, autoOffSilenceMinutes: 1 });
+    expect(validAutoOffSettings({ autoOffSilenceMinutes: 240 })).toEqual({ autoOffSilenceMinutes: 240 });
+    expect(validAutoOffSettings({ autoOffEnabled: 'true' })).toEqual({});
+    for (const minutes of [0, 241, 1.5, '20', null, NaN]) {
+      expect(validAutoOffSettings({ autoOffSilenceMinutes: minutes })).toEqual({});
+    }
+  });
+});
+
 describe('idleLimitShouldBeActive', () => {
   const { idleLimitShouldBeActive } = require('../lib/turntable');
 
