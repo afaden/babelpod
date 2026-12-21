@@ -55,6 +55,12 @@ The label alone doesn't prove someone is at the box. The password survives facto
 - One token per button press, and requests are rate-limited (5 a minute).
 - **Accepted risk:** the window is first-come on the LAN. Anyone who sends `POST /api/pair` during those 2 minutes gets the token, not necessarily the person who pressed the button. The exposure is small: 2 minutes, one token per press, someone already on the LAN. The new client shows up in the client list with its label and creation time, so the owner can spot it and revoke it.
 
+**Refinements made while building it (Dec 21 2026):**
+
+- Until the GPIO button exists, `SIGUSR2` to the server (`systemctl kill -s USR2 babelpod`) opens the pairing window; the button will call the same code.
+- Firmware images stay `authMode` `off` until both the button and the provisioning API's token exist, since without them a `required` box has no way to pair its first client.
+- With `authMode` `off`, `POST /api/pair` is open with no window, so clients can pair before auth is turned on; the rate limit (5 a minute, global, not per address) and the 32-client cap still apply.
+
 **After launch: approve from an already-paired client.** The new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach. Launch ships with the button only. (Decided.)
 
 ### 4. Backward compatibility and rollout

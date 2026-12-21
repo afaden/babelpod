@@ -337,7 +337,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
-`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version. Then a client first pairs (`POST /api/pair`, also in a later version), and only a paired client that is the session owner can turn auth on. A tokenless connection can never turn it on. Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
+`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version. Then a client first pairs ([`POST /api/pair`](#pairing-post-apipair)), and only a paired client that is the session owner can turn auth on. A tokenless connection can never turn it on. Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
 
 ### `setAutoconnect`
 
@@ -387,9 +387,34 @@ Design: `docs/auth-design.md`. `authMode` in `babelpod.config.json` (`"off"` or 
 - **`off`** (default): no token is needed; behaviour is unchanged. Clients that send a token are accepted as before (it is ignored).
 - **`required`**: every Socket.IO connection needs a paired client's token, checked after the [Origin and Host checks](#request-origin-checks-v11). The client sends it in the handshake auth payload, `io(url, { auth: { token } })` (Swift: `connect(withPayload: ["token": token])`), or the web UI's browser sends it as the cookie `babelpod_token`. When `auth.token` is present it is used on its own, even if invalid; the cookie is read only when there is no `auth.token`. A missing, unknown or revoked token, a non-string, an empty string, or one longer than **128 characters** (refused before it is hashed) gets `connect_error` with message `unauthorized` and no `state`. A cookie does not bypass the Origin check: a cross-origin handshake carrying a valid cookie is still refused by it. The server never logs a token; it logs the paired client's id and label.
 
-**Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). There are no other HTTP routes yet; state and control are only on the Socket.IO connection. `POST /api/pair` arrives in a later version.
+**Unauthenticated in `required` mode:** `GET /` (the web UI page, a static file with no state in it) and `GET /socket.io/socket.io.js` (the Socket.IO client library it loads). Also [`POST /api/pair`](#pairing-post-apipair). There are no other HTTP routes; state and control are only on the Socket.IO connection.
 
 **Paired clients** are stored in `clients.json` in the data directory (`BABELPOD_DATA_DIR`): a SHA-256 hash of each token, never the token, with a label, creation time and last-used time (written at most once a minute, and on shutdown). Entries dropped when the file loads (malformed, a duplicate id, or over the 32-client cap; each with a warning) are gone from the file at its next save, which is the same as revoking them. A `clients.json` that is not valid JSON is moved to `clients.json.corrupt` and no clients are paired; one that cannot be read stops the server, as an unreadable config does. Stale `.clients.json.<pid>.tmp` files from an interrupted write are removed at startup when `BABELPOD_DATA_DIR` is set, as for the config.
+
+### Pairing: `POST /api/pair`
+
+A client gets its token here. The request goes through the [Origin and Host checks](#request-origin-checks-v11) first (a bad `Host` or a cross-origin `Origin` gets `403` text/plain, as for every route).
+
+Request: `Content-Type: application/json`, body `{ "label": "Ben's iPhone" }`, at most **1 KB**. `label` is optional; it is cleaned as stored labels are (control characters removed, trimmed, at most 64 characters; empty becomes `"Unnamed client"`).
+
+| Status | When | Body |
+|---|---|---|
+| `200` | Paired | `{ "id": "<16 hex digits>", "token": "<token>", "label": "<cleaned label>" }` |
+| `400` | Not `application/json`, malformed JSON, not a JSON object, or `label` not a string | `{ "error": "..." }` |
+| `403` | `authMode` is `required` and the pairing window is closed | `{ "error": "Pairing is closed. Press the button on your AirSpin, then try again." }` |
+| `409` | 32 clients are already paired; nothing is written | `{ "error": "Too many paired clients. Remove one in settings first." }` |
+| `413` | Body over 1 KB | `{ "error": "The request body is too large." }` |
+| `429` | Over the rate limit; `Retry-After` gives the seconds to wait | `{ "error": "Too many pairing requests. Wait a minute, then try again." }` |
+| `500` | Anything else (for example the write failed); details are logged, not sent | `{ "error": "Pairing failed." }` |
+
+Every response carries `Cache-Control: no-store`. A `200` also sets the cookie `babelpod_token=<token>` with `Path=/`, `HttpOnly`, `SameSite=Strict` and `Max-Age=315360000` (ten years, with a matching `Expires`); it is not `Secure`, as there is no TLS on the LAN, so the web UI's next Socket.IO handshake is authenticated without its JavaScript seeing the token. Native apps keep the `token` from the body and send it as `auth.token`.
+
+- **Rate limit:** 5 requests a minute in total, from all senders together (not per address: this is a single-owner box, and per-address limits are easy to dodge on a LAN), in both modes. Requests are checked in this order: the 1 KB body limit (`413`), then the body and `label` (`400`), then, in `required` mode, the pairing window (`403`). Only a request that passes all of these counts against the limit (`429` when it is exceeded); it then pairs, or gets `409` or `500`. So `400`, `403`, `413` and `429` answers never use up the limit, and a client waiting for the button cannot lock the route by polling.
+- **`authMode` `off`:** pairing is always open, so the web UI and apps can pair ahead of turning auth on. The rate limit and the 32-client cap still apply.
+- **`authMode` `required`:** a token is issued only while the **pairing window** is open: 2 minutes from when it is opened; opening it again restarts the 2 minutes. The first successful pairing closes it (one token per opening). The box's button will open it; until that exists, sending the server `SIGUSR2` does (`sudo systemctl kill -s USR2 babelpod`), logged as `Pairing window open for 2 minutes`. The window's state is not sent to clients yet.
+- **Waiting for the button (clients):** a client that gets `403` in `required` mode shows "Press the button on your AirSpin" and repeats the same `POST /api/pair` about every 2 seconds while it keeps getting `403`, stopping after 2 minutes. The web UI and the iOS app both follow this rule.
+- **Accepted risk:** the window is first-come on the LAN. Anyone on the network who sends `POST /api/pair` during those 2 minutes gets the token, not necessarily the person who opened it. The new client appears in the paired-client list with its label and creation time, so the owner can spot it and revoke it.
+- The server logs the label and id of each paired client, never the token.
 
 ## Autoconnect
 

@@ -40,6 +40,8 @@ const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 const { createClientTokenStore } = require('./lib/clientTokens');
 const { clientForHandshake } = require('./lib/clientAuthentication');
+const { createPairingWindow } = require('./lib/pairingWindow');
+const { createPairingRouter } = require('./lib/pairingRoute');
 
 // =======================
 // 1a) Log level
@@ -211,6 +213,15 @@ try {
 } catch (error) {
   exitBecauseConfigIsUnusable(error.message);
 }
+
+// The pairing window for POST /api/pair when authMode is 'required'. Until the
+// box's button exists, SIGUSR2 opens it: `systemctl kill -s USR2 babelpod`.
+// (Node's default for SIGUSR2 is to exit, so the handler is needed either way.)
+const pairingWindow = createPairingWindow();
+process.on('SIGUSR2', () => {
+  pairingWindow.open();
+  log.info('Pairing window open for 2 minutes');
+});
 
 // =======================
 // 2) Basic server setup
@@ -1504,6 +1515,8 @@ function syncOutputs(newSelected) {
 app.get('/', (req, res) => {
   res.sendFile(__dirname + '/index.html');
 });
+
+app.use(createPairingRouter({ clientTokenStore, pairingWindow, authMode: () => config.authMode, log }));
 
 // =======================
 // 11) Socket.IO events
