@@ -708,6 +708,58 @@ describe('Socket.IO API Contract', () => {
   });
 });
 
+describe('BABEL_REBOOT_COMMAND switch', () => {
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-reboot-switch-'));
+  afterAll(() => fs.rmSync(dataDirectory, { recursive: true, force: true }));
+
+  // `rebootEnvironment` is merged over the environment; a value of undefined removes the variable
+  async function withServer(rebootEnvironment, run) {
+    const port = TEST_PORT + 2;
+    const environment = { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory, ...rebootEnvironment };
+    Object.keys(environment).forEach((key) => environment[key] === undefined && delete environment[key]);
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], { env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
+    await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
+    });
+    const socket = await connectClient({}, port);
+    try {
+      await run(socket);
+    } finally {
+      socket.disconnect();
+      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    }
+  }
+
+  test('an empty BABEL_REBOOT_COMMAND turns reboot off: no canRebootHost, and rebootHost does nothing', async () => {
+    await withServer({ BABEL_REBOOT_COMMAND: '' }, async (socket) => {
+      const state = await waitForEvent(socket, 'state');
+      expect(state).not.toHaveProperty('canRebootHost');
+      await becomeOwner(socket);
+
+      const events = [];
+      socket.on('status', (event) => events.push(['status', event]));
+      socket.on('output', (event) => events.push(['output', event]));
+      socket.on('serverError', (event) => events.push(['serverError', event]));
+      socket.emit('rebootHost');
+      await sleep(1500);
+      expect(events).toEqual([]);
+    });
+  }, 20000);
+
+  test('with BABEL_REBOOT_COMMAND unset, the platform default applies (Linux can reboot, others cannot)', async () => {
+    // Only the advertised state is checked: emitting rebootHost here would run the real default command
+    await withServer({ BABEL_REBOOT_COMMAND: undefined }, async (socket) => {
+      const state = await waitForEvent(socket, 'state');
+      if (process.platform === 'linux') {
+        expect(state.canRebootHost).toBe(true);
+      } else {
+        expect(state).not.toHaveProperty('canRebootHost');
+      }
+    });
+  }, 20000);
+});
+
 describe('BABELPOD_DATA_DIR', () => {
   const temporaryRoots = [];
   afterAll(() => { temporaryRoots.forEach((root) => fs.rmSync(root, { recursive: true, force: true })); });

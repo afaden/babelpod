@@ -1450,9 +1450,11 @@ app.get('/', (req, res) => {
 // =======================
 // Host reboot, requested from a client's settings (owner only). Enabled on
 // Linux, where the Pi's service user has passwordless sudo, or wherever
-// BABEL_REBOOT_COMMAND is set (tests point it at a harmless command).
-const rebootCommand = process.env.BABEL_REBOOT_COMMAND
-  || (process.platform === 'linux' ? 'sudo -n systemctl reboot' : null);
+// BABEL_REBOOT_COMMAND is set (tests point it at a harmless command). Setting it
+// to an empty string turns reboot off (the firmware image, which has no sudo).
+const rebootCommand = process.env.BABEL_REBOOT_COMMAND !== undefined
+  ? (process.env.BABEL_REBOOT_COMMAND || null)
+  : (process.platform === 'linux' ? 'sudo -n systemctl reboot' : null);
 let rebootInProgress = false;
 
 function rebootHost() {

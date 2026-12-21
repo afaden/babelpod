@@ -235,7 +235,7 @@ Reboot the machine BabelPod runs on (the Raspberry Pi). Requires session ownersh
 
 The server broadcasts a `status` (`"Restarting <displayName>…"`), releases every output (`output` with `ids: []`, so AirPlay receivers get a proper teardown), then about a second later runs `sudo -n systemctl reboot`. If the command can't run, it emits `serverError` (`"Restart failed: …"`) and the server keeps going. On success, clients simply see the connection drop; Socket.IO reconnects when the Pi is back (typically about a minute) and the new `state` resets any "restarting" UI. Clients should confirm before emitting.
 
-Availability: on Linux the command is `sudo -n systemctl reboot`, which needs passwordless sudo for the service user (true on the Pi). Elsewhere `canRebootHost` is absent unless `BABEL_REBOOT_COMMAND` is set, which also overrides the command (the API tests use it to run a harmless marker command).
+Availability: on Linux the command is `sudo -n systemctl reboot`, which needs passwordless sudo for the service user (true on the Pi). Elsewhere `canRebootHost` is absent unless `BABEL_REBOOT_COMMAND` is set, which also overrides the command (the API tests use it to run a harmless marker command). Setting `BABEL_REBOOT_COMMAND` to an empty string turns reboot off even on Linux: `canRebootHost` is absent (clients treat that as unsupported) and `rebootHost` is ignored. The firmware image does this, because its sandboxed service has no sudo.
 
 ### `takeover`
 

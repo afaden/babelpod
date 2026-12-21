@@ -35,9 +35,6 @@ chroot "$rootfs" adduser --system --group --home /opt/babelpod --no-create-home 
 chroot "$rootfs" adduser babelpod audio
 mkdir -p "$rootfs/data"
 chroot "$rootfs" chown babelpod:babelpod /data
-# BabelPod still writes its config and .matter-storage beside index.js until it
-# honours BABELPOD_DATA_DIR, so the service user owns the directory (not its files)
-chroot "$rootfs" chown babelpod:babelpod /opt/babelpod
 
 # Production dependencies. The airtunes2 tarball's prebuilt addon may not match
 # this Node, in which case node-gyp compiles it here with the build tools.
@@ -54,6 +51,10 @@ grep -q -- '-std=c++17' "$binding_gyp" || { echo "install-babelpod: -std=c++17 n
 sed -i 's/-std=c++17/-std=c++20/' "$binding_gyp"
 chroot "$rootfs" sh -c 'cd /opt/babelpod/node_modules/airtunes2 && HOME=/root npm run install'
 test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node"
+
+# The code is root-owned and not writable by the service user (it writes only to /data)
+chroot "$rootfs" chown -R root:root /opt/babelpod
+chmod -R go-w "$rootfs/opt/babelpod"
 
 # Drop the build tools: compilers, headers, npm and its caches
 chroot "$rootfs" apt-mark auto g++ make python3 git

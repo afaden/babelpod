@@ -132,6 +132,22 @@ check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."
 check "no man-db" test ! -e "$mount_point/usr/bin/man"
 check "/data exists" test -d "$mount_point/data"
+check "/opt/babelpod and index.js are owned by root:root" bash -c "[ \"\$(stat -c %U:%G '$mount_point/opt/babelpod' '$mount_point/opt/babelpod/index.js' | sort -u)\" = root:root ]"
+check "nothing under /opt/babelpod is owned by the babelpod user" bash -c "[ -z \"\$(find '$mount_point/opt/babelpod' -xdev -user babelpod -print -quit)\" ]"
+check "nothing under /opt/babelpod is group- or world-writable" bash -c "[ -z \"\$(find '$mount_point/opt/babelpod' -xdev ! -type l -perm /022 -print -quit)\" ]"
+check "babelpod.service sets NoNewPrivileges=yes" grep -q '^NoNewPrivileges=yes$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets ProtectSystem=strict" grep -q '^ProtectSystem=strict$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets ReadWritePaths=/data" grep -q '^ReadWritePaths=/data$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets DeviceAllow=char-alsa" grep -q '^DeviceAllow=char-alsa ' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets SupplementaryGroups=audio" grep -q '^SupplementaryGroups=audio$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets SystemCallErrorNumber=EPERM" grep -q '^SystemCallErrorNumber=EPERM$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets an empty CapabilityBoundingSet" grep -q '^CapabilityBoundingSet=$' "$mount_point/etc/systemd/system/babelpod.service"
+check "babelpod.service sets BABEL_REBOOT_COMMAND empty (reboot off)" grep -q '^Environment=BABEL_REBOOT_COMMAND=$' "$mount_point/etc/systemd/system/babelpod.service"
+# The image is mounted read-only, so "can't write" is checked from modes and ownership: the
+# directory and its files are root-owned with no group/world write, and the service user is neither root nor in root's group.
+check "babelpod is not in the root group" bash -c "! chroot '$mount_point' id -nG babelpod | tr ' ' '\n' | grep -qx root"
+check "the babelpod user can load the app and airtunes2" chroot "$mount_point" runuser -u babelpod -- /usr/local/bin/node -e "require('/opt/babelpod/node_modules/airtunes2')"
+check "the babelpod user can read index.js" chroot "$mount_point" runuser -u babelpod -- test -r /opt/babelpod/index.js
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
 check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"
 

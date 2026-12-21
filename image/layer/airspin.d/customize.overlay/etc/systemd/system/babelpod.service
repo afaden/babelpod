@@ -17,6 +17,8 @@ Environment=NODE_ENV=production
 Environment=LOG_LEVEL=info
 # Persistent state lives in /data (a separate partition in a later change)
 Environment=BABELPOD_DATA_DIR=/data
+# Host reboot is unsupported here (no sudo; NoNewPrivileges forbids it). Empty = off.
+Environment=BABEL_REBOOT_COMMAND=
 
 # network-online.target is reached before Wi-Fi associates, and mDNS discovery
 # started without an address never recovers on its own. Wait up to 60s for a
@@ -37,6 +39,41 @@ LimitMEMLOCK=infinity
 
 StandardOutput=journal
 StandardError=inherit
+
+# Sandbox. The service only needs /data (writable), the ALSA devices, and
+# network sockets. Checked offline in CI with `systemd-analyze security`; a real
+# boot with audio under these limits is not verified yet (no boot test exists).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/data
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# arecord and aplay open /dev/snd/*, so no PrivateDevices; allow only ALSA
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+# IPv4/IPv6 and mDNS/Matter multicast; AF_NETLINK for interface enumeration
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Deliberately not set:
+# - MemoryDenyWriteExecute: V8's JIT needs writable+executable memory
+# - RestrictRealtime: the service runs with realtime I/O scheduling for audio
+# - PrivateDevices, ProcSubset=pid: ALSA devices and /proc/asound are needed
 
 [Install]
 WantedBy=multi-user.target

@@ -1,5 +1,7 @@
 # AirSpin firmware image
 
+> **No image goes to any user before the QEMU boot test passes.**
+>
 > **Status: never booted, not for end users.** CI only builds the image and checks it by loop-mounting the root filesystem (files, units, users, kernel command line). Nobody has booted it on a Pi Zero 2 W or under QEMU yet, so it may not start, join Wi-Fi or play audio. Don't flash it for anything but development.
 
 Builds a flashable Raspberry Pi Zero 2 W image that runs BabelPod. The design is in `docs/firmware-image.md` (on the `docs/claude_local_firmware-image` branch). This is the first slice: a bootable system with BabelPod installed. A/B updates, provisioning and the rest come later.
@@ -34,7 +36,7 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - Debian 13 (trixie) arm64 with the Raspberry Pi kernel and firmware, from the Raspberry Pi archive.
 - NetworkManager (with wpa_supplicant), avahi, ALSA utilities, systemd-timesyncd.
 - Node 24 from the official tarball in `/usr/local`, pinned in `layer/airspin.yaml` and checked against its SHA-256. npm is removed after the build.
-- BabelPod in `/opt/babelpod`, installed with `npm ci --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`.
+- BabelPod in `/opt/babelpod`, installed with `npm ci --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`. `/opt/babelpod` is `root:root` and not writable by the service user; the unit is sandboxed (see below).
 - Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX` and does nothing once the hostname already has that form. XXXX is the app's own derivation (`lib/unitIdentity.js`: unit id = first 16 hex of `sha256(lowercase Pi serial)`, XXXX = its last 4): once PR 43 is merged the script uses its CLI (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`; exit 1 means no usable serial, so the hostname is left alone), and until then the shell fallback with the same derivation (sha256 of the lowercase serial, hex characters 13–16). The CLI is on PR 43's branch but not merged, so today every unit uses the fallback. The serial must be 16 hex digits and not all zeros. The smoke test checks the shell derivation against an independent reference and, once `lib/unitIdentity.js` is present, against `deriveUnitId`. `/etc/hostname` will need to live on `/data` when the root goes read-only.
 - `airspin-seed-config` (run as the `babelpod` user before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
 - No SSH server. The `pi` account that rpi-image-gen always creates is locked (no password, no sudo, shell `/usr/sbin/nologin`). No console autologin is configured, the serial console is removed from the kernel command line, and `serial-getty@` is masked. The smoke test asserts each.
@@ -42,10 +44,17 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - `make` stays installed (something in the base depends on it); gcc and g++ are gone.
 - Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
 
+## Service sandbox
+
+The image's `babelpod.service` sets `NoNewPrivileges`, an empty capability set, `ProtectSystem=strict` with only `/data` writable, private `/tmp`, no `/home`, protected kernel tunables/modules/logs/cgroups/clock, ALSA-only device access (`DevicePolicy=closed`, `DeviceAllow=char-alsa rw`), `AF_INET AF_INET6 AF_UNIX AF_NETLINK` sockets, no namespaces, and `@system-service` system calls. CI scores it with `systemd-analyze security --offline` and fails above 4.0.
+
+Left off on purpose: `MemoryDenyWriteExecute` (V8's JIT needs writable+executable memory), `RestrictRealtime` (the unit uses realtime I/O scheduling), `PrivateDevices` and `ProcSubset=pid` (ALSA devices and `/proc/asound`). **Not verified on a real boot with audio.** The repository's top-level `babelpod.service` (the home Pi) is unchanged.
+
+**Host reboot:** the app's default reboot command is `sudo -n systemctl reboot`, which cannot work here (no sudo rule for `babelpod`, and `NoNewPrivileges` rules sudo out). The image unit sets `BABEL_REBOOT_COMMAND=` (empty), so the server leaves `canRebootHost` out of `state` and ignores `rebootHost` (see `API.md`). A working reboot through a polkit rule is a later item.
+
 ## Known gaps in this slice
 
 - **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
-- **`BABELPOD_DATA_DIR` is not read by BabelPod yet.** (PR 45 adds it; merge this after 45.) Until it is, BabelPod writes `babelpod.config.json` and `.matter-storage` beside `index.js`, so `/opt/babelpod` itself is owned by the service user.
 - **Lockfile:** dependencies are installed with `npm ci --omit=dev` from `package-lock.json`, which records an `integrity` hash for the airtunes2 tarball.
 - Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
 

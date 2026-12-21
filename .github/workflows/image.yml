@@ -15,6 +15,42 @@ permissions:
   contents: read
 
 jobs:
+  unit-security:
+    # Needs no image: scores the hardened unit offline. Fails above the target.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Exposure score, target 4.0 or lower
+        shell: bash
+        run: |
+          set -euo pipefail
+          unit=image/layer/airspin.d/customize.overlay/etc/systemd/system/babelpod.service
+          systemd-analyze --version | head -1
+          # The runner has no babelpod user or /usr/local binaries, so ignore only those complaints
+          verify_output=$(systemd-analyze verify --man=no "$unit" 2>&1 || true)
+          echo "$verify_output"
+          unexpected=$(echo "$verify_output" | grep -v -E 'is not executable|No such file or directory|Failed to (resolve|determine) (user|group)|^$' || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::systemd-analyze verify reported problems"; echo "$unexpected"; exit 1
+          fi
+          echo "### Image unit" | tee -a "$GITHUB_STEP_SUMMARY"
+          image/check-unit-security.sh "$unit" 4.0 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The check fails on the unhardened home Pi unit (negative self-test)
+        shell: bash
+        run: |
+          # GitHub's bash runs with -e and pipefail; this step inspects the exit status itself
+          set +e +o pipefail
+          # Same script, same pipe into tee, against the unhardened unit: must fail
+          image/check-unit-security.sh babelpod.service 4.0 2>&1 | tee /tmp/home-unit-score.txt
+          if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+            echo "::error::the threshold check passed an unhardened unit, so it does not enforce anything"; exit 1
+          fi
+          echo "### Home Pi unit (unchanged, for comparison)" >> "$GITHUB_STEP_SUMMARY"
+          grep 'Overall exposure' /tmp/home-unit-score.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "ok: the unhardened unit is rejected"
+
   build:
     # Native arm64: the image's own binaries run during the build, no emulation
     runs-on: ubuntu-24.04-arm
