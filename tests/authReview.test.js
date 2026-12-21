@@ -3,14 +3,13 @@
 // `revokeClient`). Each test starts a real server on a free port with its own
 // data directory; tokens are made by pointing the client token store at that
 // directory before the server starts.
-const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const http = require('http');
-const net = require('net');
 const os = require('os');
 const path = require('path');
 const { createClientTokenStore, MAXIMUM_CLIENTS } = require('../lib/clientTokens');
+const { startServer: startTestServer } = require('./helpers/server');
 
 jest.setTimeout(30000); // each test starts a real server
 
@@ -30,46 +29,15 @@ function makeDataDirectory(config, labels = []) {
   return { directory, clients };
 }
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-function waitForOutput(output, text, startingAt = 0) {
-  return new Promise((resolve) => {
-    const check = () => (output.stdout.slice(startingAt).includes(text) ? resolve() : setTimeout(check, 20));
-    check();
-  });
-}
-
-async function startServer(dataDirectory) {
-  const port = await findFreePort();
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-  const output = { stdout: '', stderr: '' };
-  child.stdout.on('data', (data) => { output.stdout += data; });
-  child.stderr.on('data', (data) => { output.stderr += data; });
-  await waitForOutput(output, 'Babelpod listening');
-  const stop = () => new Promise((resolve) => {
-    if (child.exitCode !== null) return resolve();
-    child.on('exit', resolve);
-    child.kill('SIGTERM');
-  });
-  const openPairingWindow = async () => {
-    const previousLength = output.stdout.length;
-    child.kill('SIGUSR2');
-    await waitForOutput(output, 'Pairing window open for 2 minutes', previousLength);
+const startServer = async (dataDirectory) => {
+  const server = await startTestServer({ dataDirectory });
+  server.openPairingWindow = async () => {
+    const startingAt = server.output.stdout.length;
+    server.child.kill('SIGUSR2');
+    await server.waitForOutput('Pairing window open for 2 minutes', { startingAt });
   };
-  return { port, output, stop, openPairingWindow };
-}
+  return server;
+};
 
 // Connects and resolves { socket, state } once state arrives. Every event is
 // recorded in socket.received as { eventName, payload }.

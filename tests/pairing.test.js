@@ -1,14 +1,13 @@
 // POST /api/pair and the pairing window (docs/auth-design.md § 3). Each server
 // runs on its own free port and data directory. The rate limit (5 a minute) is
 // global, so each describe block that sends many requests gets its own server.
-const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const http = require('http');
-const net = require('net');
 const os = require('os');
 const path = require('path');
 const { createClientTokenStore, MAXIMUM_CLIENTS } = require('../lib/clientTokens');
+const { startServer: startTestServer } = require('./helpers/server');
 
 jest.setTimeout(30000); // each test starts a real server
 
@@ -27,49 +26,15 @@ function writeConfig(directory, config) {
   fs.writeFileSync(path.join(directory, 'babelpod.config.json'), JSON.stringify(config));
 }
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-function waitForOutput(output, text) {
-  return new Promise((resolve) => {
-    const check = () => (output.stdout.includes(text) ? resolve() : setTimeout(check, 20));
-    check();
-  });
-}
-
-async function startServer(dataDirectory) {
-  const port = await findFreePort();
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-  const output = { stdout: '', stderr: '' };
-  child.stdout.on('data', (data) => { output.stdout += data; });
-  child.stderr.on('data', (data) => { output.stderr += data; });
-  await waitForOutput(output, 'Babelpod listening');
-  const stop = () => new Promise((resolve) => {
-    if (child.exitCode !== null) return resolve();
-    child.on('exit', resolve);
-    child.kill('SIGTERM');
-  });
-  const openPairingWindow = async () => {
-    const previousOutput = output.stdout.length;
-    child.kill('SIGUSR2');
-    await new Promise((resolve) => {
-      const check = () => (output.stdout.slice(previousOutput).includes('Pairing window open for 2 minutes') ? resolve() : setTimeout(check, 20));
-      check();
-    });
+const startServer = async (dataDirectory) => {
+  const server = await startTestServer({ dataDirectory });
+  server.openPairingWindow = async () => {
+    const startingAt = server.output.stdout.length;
+    server.child.kill('SIGUSR2');
+    await server.waitForOutput('Pairing window open for 2 minutes', { startingAt });
   };
-  return { port, output, stop, openPairingWindow, child };
-}
+  return server;
+};
 
 // POST /api/pair. `body` is sent as-is when it is a string, as JSON otherwise.
 function pair(port, body = { label: 'Test phone' }, headers = {}) {

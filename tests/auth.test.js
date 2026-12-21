@@ -1,11 +1,9 @@
 // authMode and the Socket.IO handshake gate (docs/auth-design.md § 2 and § 4).
 // Each server runs on its own free port and data directory; tokens are made
 // by pointing the client token store at that directory before the server starts.
-const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const http = require('http');
-const net = require('net');
 const os = require('os');
 const path = require('path');
 const { createClientTokenStore } = require('../lib/clientTokens');
@@ -13,6 +11,7 @@ const {
   tokenFromCookieHeader, tokenFromHandshake, clientForHandshake, checkHandshake, isPairedClient, MAXIMUM_TOKEN_LENGTH
 } = require('../lib/clientAuthentication');
 const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');
+const { startServer: startTestServer } = require('./helpers/server');
 
 jest.setTimeout(30000); // each test starts a real server
 
@@ -27,34 +26,7 @@ function makeDataDirectory(config) {
   return directory;
 }
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function startServer(dataDirectory, extraEnvironment = {}) {
-  const port = await findFreePort();
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory, ...extraEnvironment },
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-  const output = { stdout: '', stderr: '' };
-  child.stderr.on('data', (data) => { output.stderr += data; });
-  await new Promise((resolve) => {
-    child.stdout.on('data', (data) => {
-      output.stdout += data;
-      if (output.stdout.includes('Babelpod listening')) resolve();
-    });
-  });
-  const stop = () => new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
-  return { port, output, stop };
-}
+const startServer = (dataDirectory, environment = {}) => startTestServer({ dataDirectory, environment });
 
 // Resolves { state } on connection or { error } on connect_error.
 function attemptConnection(port, options = {}) {
@@ -260,14 +232,6 @@ describe('setConfig and authMode', () => {
 
   const waitForDisconnect = (socket) => new Promise((resolve) => socket.once('disconnect', resolve));
 
-  // The server's stdout and the client's socket are separate pipes: poll for a log line.
-  async function waitForOutput(output, text) {
-    for (let attempt = 0; attempt < 50 && !output.stdout.includes(text); attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    return output.stdout.includes(text);
-  }
-
   const storedAuthMode = (dataDirectory) => {
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     return fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')).authMode : undefined;
@@ -329,12 +293,12 @@ describe('setConfig and authMode', () => {
       expect((await attemptConnection(server.port, { auth: { token } })).state.config.authMode).toBe('required');
       expect(ownerDisconnected).toBe(false);
       expect(owner.connected).toBe(true);
-      expect(await waitForOutput(server.output, '[mdns] Advertising auth=required')).toBe(true);
+      await server.waitForOutput('[mdns] Advertising auth=required');
 
       expect((await sendConfig(owner, { authMode: 'off' })).authMode).toBe('off');
       expect(storedAuthMode(dataDirectory)).toBe('off');
       expect((await attemptConnection(server.port)).state.config.authMode).toBe('off');
-      expect(await waitForOutput(server.output, '[mdns] Advertising auth=off')).toBe(true);
+      await server.waitForOutput('[mdns] Advertising auth=off');
       expect(server.output.stdout + server.output.stderr).not.toContain(token);
     } finally {
       sockets.forEach((socket) => socket.disconnect());
@@ -401,16 +365,9 @@ describe('authMode in the config file', () => {
     const clientsPath = path.join(dataDirectory, 'clients.json');
     fs.writeFileSync(clientsPath, '{"clients":[]}');
     fs.chmodSync(clientsPath, 0o000);
-    const port = await findFreePort();
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    let standardError = '';
-    child.stderr.on('data', (data) => { standardError += data; });
-    const exitCode = await new Promise((resolve) => child.on('exit', resolve));
-    expect(exitCode).toBe(1);
-    expect(standardError).toContain('Fatal: could not read');
+    const server = await startTestServer({ dataDirectory, waitUntilListening: false });
+    expect(await server.exited).toBe(1);
+    expect(server.output.stderr).toContain('Fatal: could not read');
   });
 });
 
@@ -481,7 +438,7 @@ describe('a corrupt config file with paired clients fails closed', () => {
     const dataDirectory = corruptDataDirectory('{"authMode": "requ');
     const store = createClientTokenStore({ directory: dataDirectory, logger: silentLogger });
     const { token } = store.createClient('Test phone');
-    const failConfigWrites = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${path.join(__dirname, 'helpers', 'failConfigWrites.js')}` };
+    const failConfigWrites = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${path.join(__dirname, 'helpers', 'failConfigWrites.js')}"` };
     let server = await startServer(dataDirectory, failConfigWrites);
     try {
       expect((await attemptConnection(server.port)).error.message).toBe('unauthorized');

@@ -2,14 +2,13 @@
 // (API.md § "Paired clients"). Each test starts a real server on a free port
 // with its own data directory; tokens are made by pointing the client token
 // store at that directory before the server starts.
-const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const http = require('http');
-const net = require('net');
 const os = require('os');
 const path = require('path');
 const { createClientTokenStore } = require('../lib/clientTokens');
+const { startServer: startTestServer } = require('./helpers/server');
 
 jest.setTimeout(30000); // each test starts a real server
 
@@ -30,34 +29,7 @@ function makeDataDirectory(config, labels = []) {
   return { directory, clients };
 }
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function startServer(dataDirectory) {
-  const port = await findFreePort();
-  const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-  const output = { stdout: '', stderr: '' };
-  child.stderr.on('data', (data) => { output.stderr += data; });
-  await new Promise((resolve) => {
-    child.stdout.on('data', (data) => {
-      output.stdout += data;
-      if (output.stdout.includes('Babelpod listening')) resolve();
-    });
-  });
-  const stop = () => new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
-  return { port, output, stop };
-}
+const startServer = (dataDirectory) => startTestServer({ dataDirectory });
 
 // Connects and resolves { socket, state } once state arrives. Every event is
 // recorded in socket.received as { eventName, payload }.

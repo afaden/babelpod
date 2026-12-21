@@ -1,57 +1,34 @@
 // Starts the real server against a hand-written config file and checks what
 // it loads. Uses its own port and data directory so it never touches the
 // developer's babelpod.config.json.
-const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const os = require('os');
-const net = require('net');
 const path = require('path');
-
-// Ask the OS for a free port so this never collides with another test run
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.on('error', reject);
-    probe.listen(0, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
+const { startServer } = require('./helpers/server');
 
 // `afterState(socket)` may act on the running server (and wait) before it is stopped
 async function loadedConfigFor(fileContents, afterState) {
-  const PORT = await findFreePort();
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-config-test-'));
+  const configPath = path.join(dataDirectory, 'babelpod.config.json');
   if (fileContents !== null) {
-    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), JSON.stringify(fileContents));
+    fs.writeFileSync(configPath, JSON.stringify(fileContents));
   }
-  return new Promise((resolve, reject) => {
-    let standardError = '';
-    const serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, BABEL_PORT: String(PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    const finish = (error, config) => {
-      serverProcess.kill('SIGKILL');
-      const configPath = path.join(dataDirectory, 'babelpod.config.json');
-      const fileAfterStart = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
-      fs.rmSync(dataDirectory, { recursive: true, force: true });
-      error ? reject(error) : resolve({ ...config, standardError, fileAfterStart });
-    };
-    serverProcess.stdout.on('data', data => {
-      if (!data.toString().includes('Babelpod listening')) return;
-      const socket = ioClient(`http://localhost:${PORT}`, { forceNew: true, transports: ['websocket'] });
-      socket.on('state', async state => {
-        await afterState?.(socket, state);
-        socket.disconnect();
-        finish(null, state.config);
-      });
-    });
-    serverProcess.stderr.on('data', data => { standardError += data; });
-    serverProcess.on('error', finish);
-  });
+  let server = null;
+  try {
+    server = await startServer({ dataDirectory });
+    const socket = ioClient(`http://localhost:${server.port}`, { forceNew: true, transports: ['websocket'] });
+    const state = await new Promise((resolve) => socket.once('state', resolve));
+    await afterState?.(socket, state);
+    socket.disconnect();
+    // SIGKILL, so a graceful shutdown cannot save anything more before the file is read
+    await server.stop('SIGKILL');
+    const fileAfterStart = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
+    return { ...state.config, standardError: server.output.stderr, fileAfterStart };
+  } finally {
+    await server?.stop('SIGKILL');
+    fs.rmSync(dataDirectory, { recursive: true, force: true });
+  }
 }
 
 jest.setTimeout(30000); // each test starts a real server
