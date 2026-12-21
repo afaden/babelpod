@@ -69,6 +69,12 @@ const chunk = Buffer.alloc(4096);
 for (let offset = 0; offset < chunk.length; offset += 2) chunk.writeInt16LE(3277, offset);
 setInterval(() => process.stdout.write(chunk), 23);
 `, { mode: 0o755 });
+  // A stand-in `aplay` that reads the stream until killed and records its pid
+  fs.writeFileSync(path.join(FAKE_BIN_DIRECTORY, 'aplay'), `#!${process.execPath}
+const device = process.argv[process.argv.indexOf('-D') + 1];
+require('fs').writeFileSync(require('path').join(__dirname, 'aplay-' + device + '.pid'), String(process.pid));
+process.stdin.resume();
+`, { mode: 0o755 });
 
   serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
     env: { ...process.env, PATH: `${FAKE_BIN_DIRECTORY}${path.delimiter}${process.env.PATH}`, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: DATA_DIRECTORY, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
@@ -415,6 +421,77 @@ describe('Socket.IO API Contract', () => {
       client.emit('setOutput', { ids: [] });
       const output = await outputPromise;
       expect(output).toEqual({ ids: [] });
+    });
+  });
+
+  describe('Local output that stops unexpectedly', () => {
+    const pidFile = device => path.join(FAKE_BIN_DIRECTORY, `aplay-${device}.pid`);
+    const isRunning = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    async function waitFor(condition, timeout = 3000) {
+      for (const started = Date.now(); !condition(); await sleep(25)) {
+        if (Date.now() - started > timeout) throw new Error('Timed out waiting');
+      }
+    }
+    async function selectLocalOutputs(socket, ids) {
+      ids.forEach(id => fs.rmSync(pidFile(id), { force: true }));
+      socket.emit('setOutput', { ids });
+      await waitFor(() => ids.every(id => fs.existsSync(pidFile(id))));
+      return ids.map(id => Number(fs.readFileSync(pidFile(id), 'utf8')));
+    }
+    function collectServerErrors(socket) {
+      const messages = [];
+      socket.on('serverError', ({ message }) => messages.push(message));
+      return messages;
+    }
+
+    test('an aplay killed from outside deselects that output and says so; a deselected one does not', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const serverErrors = collectServerErrors(client);
+      let serverLog = '';
+      const appendLog = data => { serverLog += data; };
+      serverProcess.stdout.on('data', appendLog);
+      serverProcess.stderr.on('data', appendLog);
+
+      const [killedPid, keptPid] = await selectLocalOutputs(client, ['plughw:7,0', 'plughw:8,0']);
+      const outputPromise = waitForEvent(client, 'output', 3000);
+      const volumePromise = waitForEvent(client, 'volume', 3000);
+      process.kill(killedPid, 'SIGKILL');
+      expect(await outputPromise).toEqual({ ids: ['plughw:8,0'] });
+      await volumePromise;
+      expect(serverErrors).toEqual(['plughw:7,0 stopped unexpectedly and was turned off']);
+      expect(isRunning(keptPid)).toBe(true);
+      await waitFor(() => serverLog.includes('aplay for plughw:7,0 stopped unexpectedly (code=null signal=SIGKILL)'));
+
+      // Deselecting normally kills the other aplay with no message
+      client.emit('setOutput', { ids: [] });
+      await waitFor(() => !isRunning(keptPid));
+      await sleep(300);
+      expect(serverErrors).toHaveLength(1);
+      serverProcess.stdout.off('data', appendLog);
+      serverProcess.stderr.off('data', appendLog);
+    });
+
+    test('when it was the only output, the selection empties as when the last output is deselected', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const serverErrors = collectServerErrors(client);
+
+      const [pid] = await selectLocalOutputs(client, ['plughw:7,0']);
+      const outputPromise = waitForEvent(client, 'output', 3000);
+      process.kill(pid, 'SIGKILL');
+      expect(await outputPromise).toEqual({ ids: [] });
+      expect(serverErrors).toEqual(['plughw:7,0 stopped unexpectedly and was turned off']);
+
+      // The server keeps running and no aplay is restarted
+      const observer = await connectClient();
+      const state = await waitForEvent(observer, 'state');
+      observer.disconnect();
+      expect(state.selectedOutputs).toEqual([]);
+      expect(serverProcess.exitCode).toBeNull();
+      await sleep(300);
+      expect(fs.existsSync(pidFile('plughw:7,0'))).toBe(true);
+      expect(Number(fs.readFileSync(pidFile('plughw:7,0'), 'utf8'))).toBe(pid);
     });
   });
 
@@ -1081,6 +1158,50 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
         expect(state).not.toHaveProperty('canRebootHost');
       }
     });
+  }, 20000);
+});
+
+describe('Local output whose aplay cannot start', () => {
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-no-aplay-data-'));
+  const emptyBinDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-no-aplay-bin-'));
+  afterAll(() => {
+    fs.rmSync(dataDirectory, { recursive: true, force: true });
+    fs.rmSync(emptyBinDirectory, { recursive: true, force: true });
+  });
+
+  test('a missing aplay binary deselects the output with one message and the server keeps running', async () => {
+    const port = TEST_PORT + 3;
+    // No aplay anywhere on PATH, so the spawn fails (error then close, no exit)
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
+      env: { ...process.env, PATH: emptyBinDirectory, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
+    });
+    const socket = await connectClient({}, port);
+    try {
+      await becomeOwner(socket);
+      const serverErrors = [];
+      socket.on('serverError', ({ message }) => serverErrors.push(message));
+      const outputs = [];
+      socket.on('output', ({ ids }) => outputs.push(ids));
+
+      socket.emit('setOutput', { ids: ['plughw:7,0'] });
+      await sleep(1000);
+      expect(outputs).toEqual([['plughw:7,0'], []]);
+      expect(serverErrors).toEqual(['plughw:7,0 could not be started and was turned off']);
+
+      const observer = await connectClient({}, port);
+      const state = await waitForEvent(observer, 'state');
+      observer.disconnect();
+      expect(state.selectedOutputs).toEqual([]);
+      expect(child.exitCode).toBeNull();
+    } finally {
+      socket.disconnect();
+      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    }
   }, 20000);
 });
 

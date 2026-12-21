@@ -162,6 +162,8 @@ Error message from the server.
 
 **All default speakers refused.** When autoconnect finds that every available default output has refused the connection (and so skips them), it emits one `serverError` instead of selecting anything: `"All default speakers refused AirSpin; select one to try again."`. This is once per autoconnect attempt, not per mDNS record. Selecting one of them with `setOutput` clears its failure.
 
+**Local outputs that stop.** When the `aplay` process playing a selected local output (`plughw:`) exits without the server stopping it (killed by a signal, an ALSA error, out of memory), the server emits one `serverError`, `"<Output> stopped unexpectedly and was turned off"`, and deselects it as it does a refusing AirPlay speaker: an `output` broadcast without its id and a `volume` update. If it was the only output, the selection becomes empty, as when a client deselects the last output. If `aplay` cannot be started at all (for example, it is not installed), the same happens with the message `"<Output> could not be started and was turned off"`, sent once. It is not restarted; select it again to retry. `<Output>` is the output name without the " - Output" suffix, or the device id if the device is no longer listed. Outputs the server stops itself (deselecting, shutdown) produce no message. `serverError` rather than `status` because this, like the AirPlay messages above, reports a device failure the user may need to act on.
+
 `auth_required` and `refused` come from node_airtunes2 and arrive only with the next fork release; until then only `need_password` and `pair_failed` occur.
 
 ## Client to Server Events

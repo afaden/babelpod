@@ -365,15 +365,20 @@ function settlePendingAirplayHosts() {
 }
 const failedAirplayOutputs = createFailedOutputs();
 
+// Take one output out of the selection and tell clients, as when the user
+// deselects it. With no output left the stream goes to the fallback sink alone.
+function deselectOutput(outputId) {
+  if (!selectedOutputs.includes(outputId)) return;
+  syncOutputs(selectedOutputs.filter(id => id !== outputId));
+  io.emit('output', { ids: selectedOutputs });
+  volume = computeGroupVolume();
+  io.emit('volume', { value: volume });
+}
+
 // Take an output that refused us out of the selection (stopping its receivers,
 // the whole pair for stereo) and tell clients.
 function deselectRefusingOutput(output) {
-  if (selectedOutputs.includes(output.uiId)) {
-    syncOutputs(selectedOutputs.filter(id => id !== output.uiId));
-    io.emit('output', { ids: selectedOutputs });
-    volume = computeGroupVolume();
-    io.emit('volume', { value: volume });
-  }
+  deselectOutput(output.uiId);
   const deviceKeys = output.devices.map(({ host, port }) => `${host}:${port}`);
   activeAirPlayDevices = activeAirPlayDevices.filter(key => !deviceKeys.includes(key));
 }
@@ -1085,7 +1090,7 @@ function setupArecordHandlers(devId, generation) {
     console.error(`arecord stderr for ${devId}:`, msg);
 
     if (msg.includes('Device or resource busy') || msg.includes('audio open error')) {
-      log.warn(`Device busy for ${devId} — exit handler will schedule retry`);
+      log.warn(`Device busy for ${devId}; the service will exit and systemd will restart it`);
       return;
     }
 
@@ -1526,10 +1531,30 @@ function syncOutputs(newSelected) {
             "-r", "44100"
           ]);
           
-          // Handle child process errors
+          // Deselecting takes an output off activeLocalOutputs before killing
+          // it (and shutdown exits first), so one still listed stopped by itself.
+          // The first call takes it off, so the output is turned off only once.
+          const turnOffIfUnexpected = (reason, whatHappened) => {
+            try { duplicator.unpipe(child.stdin); } catch (e) { /* already gone */ }
+            const unexpected = activeLocalOutputs.some(o => o.process === child);
+            activeLocalOutputs = activeLocalOutputs.filter(o => o.process !== child);
+            if (!unexpected) return;
+            log.warn(`aplay for ${aid} ${whatHappened} (${reason})`);
+            // Not restarted: the output is turned off and the user selects it again
+            const output = unifiedOutputs.find(o => o.uiId === aid);
+            const name = sanitizeSpeakerName(output ? output.name.replace(/ - Output$/, '') : aid);
+            io.emit('serverError', { message: `${name} ${whatHappened} and was turned off` });
+            deselectOutput(aid);
+          };
+
+          // A failed spawn (no aplay binary) emits 'error' and 'close', never 'exit'
           child.on('error', (error) => {
             console.error(`Error with aplay process for ${aid}:`, error);
-            io.emit('serverError', { message: `Local output error: ${error.message}` });
+            if (child.pid === undefined) {
+              turnOffIfUnexpected(error.message, 'could not be started');
+            } else {
+              io.emit('serverError', { message: `Local output error: ${error.message}` });
+            }
           });
           
           child.stderr.on('data', (data) => {
@@ -1537,12 +1562,7 @@ function syncOutputs(newSelected) {
           });
           
           child.on('exit', (code, signal) => {
-            if (code !== 0 && code !== null) {
-              console.error(`aplay exited with code ${code} for ${aid}`);
-            }
-            // Clean up dead process from activeLocalOutputs
-            try { duplicator.unpipe(child.stdin); } catch (e) { /* already gone */ }
-            activeLocalOutputs = activeLocalOutputs.filter(o => o.process !== child);
+            turnOffIfUnexpected(`code=${code} signal=${signal}`, 'stopped unexpectedly');
           });
           
           duplicator.pipe(child.stdin).on('error', (e) => {
