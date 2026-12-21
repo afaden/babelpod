@@ -114,6 +114,17 @@ afterEach(() => {
 describe('Socket.IO API Contract', () => {
 
   describe('Connection and state', () => {
+    test('state includes a stable unitId of 16 hex digits', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      expect(state.unitId).toMatch(/^[0-9a-f]{16}$/);
+
+      const secondClient = await connectClient();
+      const secondState = await waitForEvent(secondClient, 'state');
+      secondClient.disconnect();
+      expect(secondState.unitId).toBe(state.unitId);
+    });
+
     test('receives state event on connection with correct shape', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
@@ -524,6 +535,23 @@ describe('Socket.IO API Contract', () => {
       expect(config.defaultVolume).toBe(60);
     });
 
+    test('setConfig cannot change unitId', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      await becomeOwner(client);
+
+      const configPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { unitId: 'ffffffffffffffff', defaultVolume: 61 });
+      const config = await configPromise;
+      expect(config.defaultVolume).toBe(61);
+      expect(config.unitId).not.toBe('ffffffffffffffff');
+
+      const secondClient = await connectClient();
+      const secondState = await waitForEvent(secondClient, 'state');
+      secondClient.disconnect();
+      expect(secondState.unitId).toBe(state.unitId);
+    });
+
     test('setConfig persists and sanitizes per-speaker default volumes', async () => {
       client = await connectClient();
       await waitForEvent(client, 'state');
@@ -711,6 +739,21 @@ describe('BABELPOD_DATA_DIR', () => {
     await server.stop();
   }, 20000);
 
+  test('persists the unit id in the config file and reuses it on restart', async () => {
+    const dataDirectory = makeRoot();
+    const first = startServer(dataDirectory, TEST_PORT + 1);
+    await first.ready;
+    await first.stop();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    const { unitId } = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    expect(unitId).toMatch(/^[0-9a-f]{16}$/);
+
+    const second = startServer(dataDirectory, TEST_PORT + 1);
+    await second.ready;
+    await second.stop();
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).unitId).toBe(unitId);
+  }, 30000);
+
   test('exits instead of running on defaults when the config path cannot be read', async () => {
     const dataDirectory = makeRoot();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
@@ -819,7 +862,9 @@ describe('BABELPOD_DATA_DIR', () => {
     const server = startServer(dataDirectory, TEST_PORT + 1);
     await server.ready;
     await server.stop();
-    expect(fs.readdirSync(dataDirectory).sort()).toEqual(['.other.tmp', 'x.tmp']);
+    const remaining = fs.readdirSync(dataDirectory);
+    expect(remaining).toEqual(expect.arrayContaining(['.other.tmp', 'x.tmp']));
+    expect(remaining).not.toContain('.babelpod.config.json.42.tmp');
   }, 20000);
 
   test('without BABELPOD_DATA_DIR it leaves foreign .tmp files in the app directory alone', () => {

@@ -29,6 +29,7 @@ const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = r
 const { MatterPlugController } = require('./lib/plugController');
 const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
+const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
 // =======================
@@ -66,6 +67,8 @@ const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
+  // Fallback unit id for machines without a Pi serial; generated once, then kept
+  unitId: null,
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
@@ -101,6 +104,7 @@ const DEFAULT_CONFIG = {
 };
 
 let config = { ...DEFAULT_CONFIG };
+let configHadDisplayName = false;
 
 // Never run on defaults over a config file we could not read or set aside:
 // the next save would replace it.
@@ -132,6 +136,7 @@ function loadConfig() {
       if (key in parsed) clean[key] = parsed[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
+    configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     console.log("Loaded config:", config);
   } catch (error) {
@@ -204,6 +209,24 @@ app.use((request, response, next) => {
 const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
 });
+
+// Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
+let cpuInfoText = '';
+try {
+  cpuInfoText = fs.readFileSync('/proc/cpuinfo', 'utf8');
+} catch (error) {
+  // No /proc/cpuinfo (e.g. macOS): fall through to the persisted or random id
+}
+// The id is an identifier, not a secret: it is broadcast on the LAN, so nothing may authenticate with it.
+// A cloned SD card keeps the old id; that is accepted.
+const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
+if (shouldPersistUnitId) saveConfig({ unitId });
+// A display name the user set is never replaced; only the default is chosen here
+if (!configHadDisplayName) {
+  const defaultName = defaultDisplayName(hostname(), unitId);
+  if (defaultName !== config.displayName) saveConfig({ displayName: defaultName });
+}
 
 // =======================
 // 3) Global AirTunes & local processes
@@ -925,6 +948,7 @@ function buildCleanOutputs() {
 function buildStatePayload() {
   const state = {
     version: 1,
+    unitId,
     sessionOwner,
     inputs: buildCleanInputs(),
     outputs: buildCleanOutputs(),
@@ -1111,7 +1135,8 @@ function advertiseService() {
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
       name: config.displayName || hostname().replace('.local', ''),
       txt: {
-        info: "A BabelPod audio server"
+        info: "A BabelPod audio server",
+        id: unitId
       }
     });
     console.log("Advertising BabelPod service:", advertise);
