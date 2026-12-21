@@ -24,11 +24,12 @@ Sent once immediately after connection. Contains the full server state.
   "selectedOutputs": ["air:Kitchen", "air:Bedroom"],
   "volume": 50,
   "turntablePower": { "on": true, "reachable": true },
-  "canRebootHost": true
+  "canRebootHost": true,
+  "inputGainDb": 0
 }
 ```
 
-Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11).
+Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11). `inputGainDb` (v1.1) is present only when the server has software input gain — see [Input Gain & Level Meter](#input-gain--level-meter-v11).
 
 ### `inputs`
 
@@ -62,6 +63,22 @@ Sent when the active output selection changes.
 
 ```json
 { "ids": ["air:Kitchen", "air:Bedroom"] }
+```
+
+### `inputGain` (v1.1)
+
+Sent when the software input gain changes. `db` is 0–42, in 0.1 dB steps. See [Input Gain & Level Meter](#input-gain--level-meter-v11).
+
+```json
+{ "db": 12.5 }
+```
+
+### `inputLevel` (v1.1)
+
+Input level meter, in dBFS **after** gain. Sent at most ~5 times per second (one reading per ≥200 ms window), and only while at least one client is connected and audio is flowing. `peakDb` is the highest sample magnitude in the window, `rmsDb` the RMS over it; both are rounded to 0.1 dB and floored at `-90` (silence). `peakDb` of `0` means full scale (clipping).
+
+```json
+{ "peakDb": -14.3, "rmsDb": -22.1 }
 ```
 
 ### `volume`
@@ -146,6 +163,14 @@ Output ID prefixes:
 - `plughw:` - Local ALSA PCM device
 - `air:` - Single AirPlay device
 - `airpair:` - Stereo-paired AirPlay devices
+
+### `setInputGain` (v1.1)
+
+Set the software input gain. Requires session ownership. `db` must be a finite number (otherwise ignored); the server clamps it to 0–42 and rounds to 0.1 dB, persists it as `inputGainDb` in config, and broadcasts `inputGain` with the applied value. See [Input Gain & Level Meter](#input-gain--level-meter-v11).
+
+```json
+{ "db": 12.5 }
+```
 
 ### `setVolume`
 
@@ -357,3 +382,13 @@ The server broadcasts state changes to all connected clients, including the clie
 2. When a server event arrives, compare against `lastEmitted`.
 3. If they match, skip updating the UI (it already reflects the user's action).
 4. Reset `lastEmitted` on reconnection and ownership changes.
+
+## Input Gain & Level Meter (v1.1)
+
+A software preamp on the capture stream, for sources that are too quiet (a line-level source measures about −55 dBFS and needs ~42 dB), plus a level meter to set it by.
+
+- **Capability by presence.** Servers with the feature include a numeric `inputGainDb` in `state` (and in `config`). Clients show the gain slider and meter only when it is present.
+- **Range and default.** 0 to +42 dB, default 0 dB (unity: audio passes through untouched). Samples are multiplied and hard-clipped at the 16-bit rails, so too much gain distorts; the meter reads `0` dBFS at clipping.
+- **Events.** `setInputGain {db}` (client→server, owner-only, non-numbers ignored, clamped to 0–42, rounded to 0.1 dB) → `inputGain {db}` broadcast to all clients, including the sender (use echo detection, like `volume`). `inputLevel {peakDb, rmsDb}` (server→client) is the meter, see above. Clients should treat a missing `inputLevel` stream as "no audio" and let the meter fall to empty.
+- **Persistence.** `inputGainDb` is saved to `babelpod.config.json` (it is a setting, not a live level) and applies at server start. It is also visible in the `config` event. It is not an accepted field of `setConfig`; use `setInputGain`.
+- **Where gain is applied.** After the RMS monitor, before the output fan-out, so every output (AirPlay and local) hears the boosted audio. `rmsLevel`, autoconnect, and silence auto-off still measure the **raw, pre-gain** signal, so their dBFS thresholds are unaffected by the gain setting. `inputLevel` is post-gain by design: it shows what the outputs receive.

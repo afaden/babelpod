@@ -20,6 +20,8 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
+const { createDebouncedSave } = require('./lib/debouncedSave');
+const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
@@ -49,6 +51,9 @@ const DEFAULT_CONFIG = {
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
+  // Software gain on the capture stream, 0 to +42 dB (line-level sources
+  // measure ~-55 dB and need ~42 dB). Applied after silence/autoconnect detection.
+  inputGainDb: DEFAULT_INPUT_GAIN_DB,
   // Per-default-speaker volumes ({ outputId: 0-100 }). When autoconnect brings
   // up the default speakers, each comes up at its own level here (falling back
   // to defaultVolume), so the default setup keeps its balance. AirPlay only.
@@ -605,6 +610,25 @@ startTurntablePlug();
 // 5) Main audio duplicator
 // =======================
 const duplicator = new stream.PassThrough({ highWaterMark: 65536 });
+
+// Software input gain sits between the RMS monitor and the duplicator, so
+// autoconnect and silence auto-off keep measuring the raw line (their dBFS
+// thresholds are calibrated on it), while every output hears the boosted audio.
+// The meter (`inputLevel`) reads the signal after gain and only runs while a
+// client is connected.
+const inputGainStage = new InputGainTransform({
+  onLevel: (level) => io.emit('inputLevel', level),
+  shouldMeasureLevel: () => io.engine.clientsCount > 0
+});
+// A hand-edited config may hold anything; fall back to unity gain
+config.inputGainDb = Number.isFinite(config.inputGainDb) ? normalizeInputGainDb(config.inputGainDb) : DEFAULT_INPUT_GAIN_DB;
+inputGainStage.setGainDb(config.inputGainDb, { immediate: true });
+inputGainStage.pipe(duplicator);
+
+// A slider drag sends many setInputGain events: apply and broadcast each one,
+// but write the config file only once the value has settled.
+const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {
   console.error("AirTunes piping error:", e);
@@ -631,7 +655,7 @@ function FromVoid() {
 }
 FromVoid.prototype._read = function () { };
 let inputStream = new FromVoid();
-rmsMonitor.pipe(duplicator);
+rmsMonitor.pipe(inputGainStage);
 inputStream.pipe(rmsMonitor);
 
 // Clean up current input, stop processes
@@ -642,7 +666,8 @@ function cleanupCurrentInput() {
       inputStream = null;
     }
     if (rmsMonitor) {
-      rmsMonitor.unpipe(duplicator);
+      rmsMonitor.unpipe(inputGainStage);
+      inputGainStage.resetStream();
       rmsMonitor.removeAllListeners('rms');
     }
     if (arecordInstance) {
@@ -684,7 +709,7 @@ function startArecordForDevice(devId, isRetry = false) {
     });
     rmsMonitor = new RmsMonitorTransform();
     wireRmsMonitor();
-    rmsMonitor.pipe(duplicator);
+    rmsMonitor.pipe(inputGainStage);
     inputStream.pipe(rmsMonitor);
 
     setupArecordHandlers(devId, generation);
@@ -834,7 +859,8 @@ function buildStatePayload() {
     selectedOutputs,
     volume: computeGroupVolume(),
     config: publicConfig(),
-    autoconnectState: autoconnectState.state
+    autoconnectState: autoconnectState.state,
+    inputGainDb: config.inputGainDb
   };
   // Capability signaling: present only when a plug is commissioned — clients
   // show the turntable power control based on this field's presence
@@ -1286,7 +1312,7 @@ io.on('connection', socket => {
         inputStream = new FromVoid();
         rmsMonitor = new RmsMonitorTransform();
         wireRmsMonitor();
-        rmsMonitor.pipe(duplicator);
+        rmsMonitor.pipe(inputGainStage);
         inputStream.pipe(rmsMonitor);
         io.emit('input', { id: currentInput });
         io.emit('status', { message: `Input switched to ${currentInput}` });
@@ -1399,6 +1425,17 @@ io.on('connection', socket => {
       console.error("Error changing output volume:", e);
       io.emit('serverError', { message: `Failed to change output volume: ${e.message}` });
     }
+  });
+
+  socket.on('setInputGain', (data) => {
+    const db = data?.db;
+    if (typeof db !== 'number' || !Number.isFinite(db)) return;
+    if (socket.id !== sessionOwner) return;
+    const inputGainDb = normalizeInputGainDb(db);
+    inputGainStage.setGainDb(inputGainDb);
+    config.inputGainDb = inputGainDb; // state reflects it before the file is written
+    inputGainSave.schedule(inputGainDb);
+    io.emit('inputGain', { db: inputGainDb });
   });
 
   socket.on('setConfig', (data) => {
@@ -1532,6 +1569,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown
 function shutdownGracefully() {
   console.log("\nShutting down gracefully...");
+  inputGainSave.flush();
   cleanupCurrentInput();
   activeLocalOutputs.forEach(o => {
     try {

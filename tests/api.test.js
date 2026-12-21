@@ -9,6 +9,10 @@ const fs = require('fs');
 const os = require('os');
 
 const TEST_PORT = 3999;
+// A stand-in `arecord` (first on PATH for the server) that streams a steady
+// 2-channel S16_LE tone at 0.1 full scale (-20 dBFS) in real time
+const FAKE_BIN_DIRECTORY = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-fake-bin-'));
+const TONE_LEVEL_DB = -20;
 // rebootHost runs this instead of rebooting the machine running the tests
 const REBOOT_MARKER = path.join(os.tmpdir(), `babelpod-reboot-marker-${process.pid}`);
 let serverProcess;
@@ -57,8 +61,15 @@ function sleep(ms) {
 }
 
 beforeAll((done) => {
+  const fakeArecordPath = path.join(FAKE_BIN_DIRECTORY, 'arecord');
+  fs.writeFileSync(fakeArecordPath, `#!${process.execPath}
+const chunk = Buffer.alloc(4096);
+for (let offset = 0; offset < chunk.length; offset += 2) chunk.writeInt16LE(3277, offset);
+setInterval(() => process.stdout.write(chunk), 23);
+`, { mode: 0o755 });
+
   serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
+    env: { ...process.env, PATH: `${FAKE_BIN_DIRECTORY}${path.delimiter}${process.env.PATH}`, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -74,6 +85,7 @@ beforeAll((done) => {
 
 afterAll((done) => {
   fs.rmSync(REBOOT_MARKER, { force: true });
+  fs.rmSync(FAKE_BIN_DIRECTORY, { recursive: true, force: true });
   if (client) client.disconnect();
   if (serverProcess) {
     const killTimer = setTimeout(() => {
@@ -236,6 +248,106 @@ describe('Socket.IO API Contract', () => {
       await expect(
         waitForEvent(client, 'volume', 500)
       ).rejects.toThrow('Timeout');
+    });
+  });
+
+  describe('Input gain and level meter', () => {
+    // Persisted in config and shared by every test: put it back to unity gain
+    afterEach(async () => {
+      const resetClient = await connectClient();
+      await becomeOwner(resetClient);
+      resetClient.emit('setInputGain', { db: 0 });
+      resetClient.emit('setInput', { id: 'void' });
+      await sleep(100);
+      resetClient.disconnect();
+    });
+
+    test('state carries inputGainDb, 0 dB by default', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      expect(state.inputGainDb).toBe(0);
+    });
+
+    test('setInputGain broadcasts inputGain and later state reflects it', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+
+      const gainPromise = waitForEvent(client, 'inputGain');
+      client.emit('setInputGain', { db: 12.5 });
+      expect(await gainPromise).toEqual({ db: 12.5 });
+
+      const observer = await connectClient();
+      const state = await waitForEvent(observer, 'state');
+      expect(state.inputGainDb).toBe(12.5);
+      expect(state.config.inputGainDb).toBe(12.5);
+      observer.disconnect();
+    });
+
+    test('setInputGain clamps to 0..42 dB', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+
+      let gainPromise = waitForEvent(client, 'inputGain');
+      client.emit('setInputGain', { db: 100 });
+      expect(await gainPromise).toEqual({ db: 42 });
+
+      gainPromise = waitForEvent(client, 'inputGain');
+      client.emit('setInputGain', { db: -5 });
+      expect(await gainPromise).toEqual({ db: 0 });
+    });
+
+    test('setInputGain with a non-number is ignored', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+
+      client.emit('setInputGain', { db: 'loud' });
+      client.emit('setInputGain', {});
+      await expect(waitForEvent(client, 'inputGain', 500)).rejects.toThrow('Timeout');
+    });
+
+    test('non-owner setInputGain is ignored', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const observer = await connectClient();
+      await waitForEvent(observer, 'state');
+
+      observer.emit('setInputGain', { db: 20 });
+      await expect(waitForEvent(client, 'inputGain', 500)).rejects.toThrow('Timeout');
+      observer.disconnect();
+    });
+
+    test('inputLevel reports peak and RMS in dBFS after gain', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      client.emit('setInput', { id: 'plughw:9,9' }); // served by the fake arecord
+
+      const unityLevel = await waitForEvent(client, 'inputLevel', 3000);
+      expect(Object.keys(unityLevel).sort()).toEqual(['peakDb', 'rmsDb']);
+      expect(unityLevel.peakDb).toBeCloseTo(TONE_LEVEL_DB, 0);
+      expect(unityLevel.rmsDb).toBeCloseTo(TONE_LEVEL_DB, 0);
+
+      client.emit('setInputGain', { db: 6 });
+      await waitForEvent(client, 'inputGain');
+      // Readings in flight may predate the change; wait for one after it
+      let boostedLevel;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        boostedLevel = await waitForEvent(client, 'inputLevel', 3000);
+        if (boostedLevel.peakDb > TONE_LEVEL_DB + 3) break;
+      }
+      expect(boostedLevel.peakDb).toBeCloseTo(TONE_LEVEL_DB + 6, 0);
+    });
+
+    test('inputLevel is rate limited to about five per second', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      client.emit('setInput', { id: 'plughw:9,9' });
+      await waitForEvent(client, 'inputLevel', 3000);
+
+      let count = 0;
+      client.on('inputLevel', () => { count++; });
+      await sleep(2000);
+      expect(count).toBeGreaterThanOrEqual(5);
+      expect(count).toBeLessThanOrEqual(11);
     });
   });
 

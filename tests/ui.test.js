@@ -369,3 +369,56 @@ describe('Web UI — warnings', () => {
     expect(shown('outputWarning')).toBe(false);
   });
 });
+
+describe('Web UI — input gain and level meter', () => {
+  const section = () => document.getElementById('inputGainSection');
+  const slider = () => document.getElementById('inputGain');
+  const bar = () => document.getElementById('inputLevelBar');
+
+  test('is hidden when the server does not report inputGainDb', () => {
+    loadUi();
+    fire('state', { ...baseState, outputs: [] });
+    expect(section().style.display).toBe('none');
+  });
+
+  test('shows the slider with an accessible label and value text', () => {
+    loadUi();
+    fire('state', { ...baseState, outputs: [], inputGainDb: 12.5 });
+    expect(section().style.display).not.toBe('none');
+    expect(slider().value).toBe('12.5');
+    expect(slider().getAttribute('aria-valuetext')).toBe('+12.5 dB');
+    expect(document.querySelector('label[for="inputGain"]').textContent).toBe('Input Gain');
+    expect(document.getElementById('inputLevelMeter').getAttribute('role')).toBe('meter');
+  });
+
+  test('dragging the slider emits setInputGain with db', async () => {
+    loadUi();
+    fire('state', { ...baseState, outputs: [], inputGainDb: 0 });
+    slider().value = '30';
+    slider().dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(emitted.filter((e) => e.event === 'setInputGain').map((e) => e.data)).toEqual([{ db: 30 }]);
+  });
+
+  test('incoming inputGain updates the slider', () => {
+    loadUi();
+    fire('state', { ...baseState, outputs: [], inputGainDb: 0 });
+    fire('inputGain', { db: 20 });
+    expect(slider().value).toBe('20');
+    expect(document.getElementById('inputGainLabel').textContent).toBe('+20 dB');
+  });
+
+  test('inputLevel drives the meter bar, turning red at clipping', () => {
+    loadUi();
+    fire('state', { ...baseState, outputs: [], inputGainDb: 0 });
+    fire('inputLevel', { peakDb: -30, rmsDb: -40 });
+    expect(bar().style.width).toBe('50%');
+    expect(bar().classList.contains('clipping')).toBe(false);
+    expect(document.getElementById('inputLevelMeter').getAttribute('aria-valuetext')).toBe('-30 dBFS');
+    fire('inputLevel', { peakDb: 0, rmsDb: -3 });
+    expect(bar().style.width).toBe('100%');
+    expect(bar().classList.contains('clipping')).toBe(true);
+    fire('inputLevel', { peakDb: -90, rmsDb: -90 });
+    expect(bar().style.width).toBe('0%');
+  });
+});

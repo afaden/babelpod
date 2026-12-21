@@ -316,6 +316,25 @@
         font-size: 0.8rem;
         margin: 0.35rem 0 0;
       }
+      .level-meter {
+        height: 8px;
+        background: #333;
+        border-radius: 4px;
+        overflow: hidden;
+        margin-top: 0.5rem;
+      }
+      .level-meter-bar {
+        height: 100%;
+        width: 0;
+        background: #4caf50;
+        transition: width 0.15s linear;
+      }
+      .level-meter-bar.hot {
+        background: #ffb300;
+      }
+      .level-meter-bar.clipping {
+        background: #e53935;
+      }
       .volume-mode {
         display: flex;
       }
@@ -366,6 +385,20 @@
       <div style="display: flex; align-items: center; gap: 8px;">
         <input type="range" min="0" max="100" value="50" id="outputVolume" style="flex: 1;" />
         <span id="volumeLabel" style="font-size: 0.85rem; color: #999; min-width: 35px; text-align: right;">50%</span>
+      </div>
+
+      <!-- Hidden unless the server reports inputGainDb (capability by presence) -->
+      <div id="inputGainSection" style="display: none;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin: 1rem 0 0.25rem;">
+          <label for="inputGain" style="margin: 0;">Input Gain</label>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <input type="range" min="0" max="42" step="0.5" value="0" id="inputGain" aria-valuetext="0 dB" style="flex: 1;" />
+          <span id="inputGainLabel" style="font-size: 0.85rem; color: #999; min-width: 50px; text-align: right;">0 dB</span>
+        </div>
+        <div class="level-meter" id="inputLevelMeter" role="meter" aria-label="Input level" aria-valuemin="-90" aria-valuemax="0" aria-valuenow="-90" aria-valuetext="-90 dBFS">
+          <div class="level-meter-bar" id="inputLevelBar"></div>
+        </div>
       </div>
 
       <div style="display: flex; align-items: center; justify-content: space-between; margin: 1rem 0 0.25rem;">
@@ -761,6 +794,7 @@
         renderActiveOutputs();
         volumeRange.value = s.volume;
         curVolumeText.textContent = s.volume + "%";
+        renderInputGain(s.inputGainDb);
         const selectedInputInfo = s.inputs.find(input => input.id === s.selectedInput);
         curInputText.textContent = selectedInputInfo ? `${selectedInputInfo.name} (${s.selectedInput})` : s.selectedInput;
         updateSliderProgress();
@@ -815,6 +849,18 @@
           volumeRange.value = d.value;
           updateSliderProgress();
         }
+      });
+      socket.on("inputGain", (d) => {
+        if (!isUserDraggingInputGain && d.db !== lastEmittedInputGain) renderInputGain(d.db);
+      });
+      socket.on("inputLevel", (d) => {
+        // Meter spans -60..0 dBFS; anything quieter reads as empty
+        const fraction = Math.min(1, Math.max(0, (d.peakDb + 60) / 60));
+        inputLevelBar.style.width = (fraction * 100) + "%";
+        inputLevelBar.classList.toggle("hot", d.peakDb > -6 && d.peakDb < -0.5);
+        inputLevelBar.classList.toggle("clipping", d.peakDb >= -0.5);
+        inputLevelMeter.setAttribute("aria-valuenow", Math.round(d.peakDb));
+        inputLevelMeter.setAttribute("aria-valuetext", Math.round(d.peakDb) + " dBFS");
       });
       socket.on("outputVolume", (d) => {
         // Keep the local model current even while dragging / for our own echo
@@ -1258,6 +1304,45 @@
         socket.emit("setInput", { id: ev.target.value });
         updateInputSelection();
       }
+
+      // Input gain: shown only when the server reports inputGainDb
+      const inputGainSection = document.getElementById("inputGainSection");
+      const inputGainRange = document.getElementById("inputGain");
+      const inputGainLabel = document.getElementById("inputGainLabel");
+      const inputLevelMeter = document.getElementById("inputLevelMeter");
+      const inputLevelBar = document.getElementById("inputLevelBar");
+      let isUserDraggingInputGain = false;
+      let lastEmittedInputGain = null;
+      let inputGainChangeTimeout = null;
+
+      function showInputGainValue(db) {
+        const text = (db > 0 ? "+" : "") + db + " dB";
+        inputGainLabel.textContent = text;
+        inputGainRange.setAttribute("aria-valuetext", text);
+        inputGainRange.style.setProperty("--progress", (db / inputGainRange.max * 100) + "%");
+      }
+
+      function renderInputGain(db) {
+        const supported = typeof db === "number";
+        inputGainSection.style.display = supported ? "" : "none";
+        if (!supported) return;
+        inputGainRange.value = db;
+        showInputGainValue(db);
+      }
+
+      inputGainRange.addEventListener("pointerdown", () => { isUserDraggingInputGain = true; });
+      inputGainRange.addEventListener("pointerup", () => { isUserDraggingInputGain = false; });
+      inputGainRange.addEventListener("pointercancel", () => { isUserDraggingInputGain = false; });
+      inputGainRange.addEventListener("pointerleave", () => { isUserDraggingInputGain = false; });
+      inputGainRange.addEventListener("input", (ev) => {
+        const db = Number(ev.target.value);
+        showInputGainValue(db);
+        lastEmittedInputGain = db;
+        if (inputGainChangeTimeout) clearTimeout(inputGainChangeTimeout);
+        inputGainChangeTimeout = setTimeout(() => {
+          socket.emit("setInputGain", { db });
+        }, 100);
+      });
 
       // Track slider drag state to prevent server echoes from snapping the slider
       volumeRange.addEventListener("pointerdown", () => { isUserDraggingVolume = true; });

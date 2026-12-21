@@ -31,10 +31,8 @@ The Burr-Brown/TI USB Audio CODEC has no ALSA capture volume control — gain is
 
 **Goal:** Add a configurable software gain stage so line-level sources work without external amplification.
 
-**Approach:**
-- Insert a `sox` process (or ALSA softvol plugin) in the `arecord` → `duplicator` pipeline to apply gain
-- Add an input gain slider to the UI (web + SwiftUI)
-- Consider adding a signal level meter to the UI so users can visually confirm input levels
+**Status:** Server (`setInputGain`, `inputGain`, `inputLevel`; see API.md) and web UI are done, using an in-process Int16 gain transform rather than `sox`. Remaining: SwiftUI gain slider and level meter.
+
 
 ## Remaining items from the AirSpin server spec (v1.1)
 
