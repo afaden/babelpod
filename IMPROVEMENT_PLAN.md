@@ -44,8 +44,7 @@ Both `dnssd2` and `mdns-js` are dependencies. Two mDNS stacks on a 512MB Pi is m
 
 ### 5. Dead code / stale markers
 
-- `index.js` has a `TODO: Bluetooth input discovery not yet implemented` on `availableBluetoothInputs`, while `CLAUDE.md` and the README describe bluetoothctl discovery as working; reconcile (implement or remove the vestige)
-- The `bluetoothctl` dependency is a raw git URL to an 8-year-old repo — vendor the small portion used, or drop it if the feature is dead
+- Bluetooth input vestige and the `bluetoothctl` dependency: removed.
 
 ### 6. Feature backlog
 

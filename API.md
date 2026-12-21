@@ -132,7 +132,7 @@ Informational message from the server.
 Error message from the server.
 
 ```json
-{ "message": "Failed to connect to Bluetooth: Connection timeout" }
+{ "message": "Failed to switch input: Device or resource busy" }
 ```
 
 ## Client to Server Events
@@ -149,7 +149,6 @@ Select an input device.
 
 Special values:
 - `"void"` - No input (silence)
-- `"bluealsa:SRV=org.bluealsa,DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp"` - Bluetooth device
 
 ### `setOutput`
 

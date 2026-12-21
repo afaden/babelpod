@@ -3,9 +3,30 @@
  * These tests don't require hardware and test pure logic functions
  */
 
-const { parsePcmDevices, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
 
 describe('BabelPod Utility Functions', () => {
+  describe('resolveDefaultInputId', () => {
+    const inputs = [{ id: 'hw:1,0' }, { id: 'hw:2,0' }];
+
+    test('uses the configured input when available', () => {
+      expect(resolveDefaultInputId('hw:2,0', inputs)).toEqual({ inputId: 'hw:2,0', configuredInputUnavailable: false });
+    });
+
+    test('falls back to the first input for a stale Bluetooth id', () => {
+      expect(resolveDefaultInputId('bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp', inputs))
+        .toEqual({ inputId: 'hw:1,0', configuredInputUnavailable: true });
+    });
+
+    test('uses the first input when nothing is configured', () => {
+      expect(resolveDefaultInputId(null, inputs)).toEqual({ inputId: 'hw:1,0', configuredInputUnavailable: false });
+    });
+
+    test('returns no input when none are available', () => {
+      expect(resolveDefaultInputId('bluealsa:x', [])).toEqual({ inputId: null, configuredInputUnavailable: false });
+    });
+  });
+
   describe('parsePcmDevices', () => {
     const procAsoundPcm = [
       '00-00: bcm2835 HDMI 1 : bcm2835 HDMI 1 : playback 8',
@@ -228,32 +249,6 @@ describe('BabelPod Utility Functions', () => {
       process.env.DISABLE_PCM = '1';
       expect(process.env.DISABLE_PCM).toBe('1');
       process.env.DISABLE_PCM = originalDisablePCM;
-    });
-  });
-
-  describe('Bluetooth Device Handling', () => {
-    test('should format Bluetooth device ID correctly', () => {
-      // Test that Bluetooth device IDs follow the bluealsa format
-      const mac = '00:11:22:33:44:55';
-      const expectedId = `bluealsa:SRV=org.bluealsa,DEV=${mac},PROFILE=a2dp`;
-      expect(expectedId).toContain('bluealsa:SRV=org.bluealsa');
-      expect(expectedId).toContain('PROFILE=a2dp');
-    });
-
-    test('should track Bluetooth device connection status', () => {
-      // Mock Bluetooth device with connection status
-      const device = {
-        name: 'Test BT Speaker',
-        mac: '00:11:22:33:44:55',
-        connected: 'yes'
-      };
-      expect(device.connected === 'yes').toBe(true);
-    });
-
-    test('should handle Bluetooth device without bluetoothctl module', () => {
-      // The app should continue to work even if bluetoothctl is not available
-      // This is tested by the optional require() in index.js
-      expect(true).toBe(true);
     });
   });
 
@@ -678,8 +673,6 @@ describe('Memory Logging', () => {
 // 2. Mock AirPlay receivers
 // 3. Mock mDNS service
 // 4. Socket.io test client
-// 5. Mock Bluetooth devices
-// 6. Mock bluetoothctl module
 //
 // These are beyond the scope of basic unit testing and would
 // require significant test infrastructure setup.

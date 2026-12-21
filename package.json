@@ -1,7 +1,7 @@
 {
   "name": "babelpod",
   "version": "0.0.1",
-  "description": "Add line-in and Bluetooth input to the HomePod (or other AirPlay speakers). Intended to run on Raspberry Pi.",
+  "description": "Add line-in input to the HomePod (or other AirPlay speakers). Intended to run on Raspberry Pi.",
   "scripts": {
     "lint": "eslint .",
     "test": "jest",
@@ -21,7 +21,6 @@
     "@matter/main": "^0.17.2",
     "@project-chip/matter.js": "^0.17.2",
     "airtunes2": "https://github.com/benlachman/node_airtunes2/releases/download/v2.4.9-babelpod.5/airtunes2-2.4.9-babelpod.5.tgz",
-    "bluetoothctl": "https://github.com/DerDaku/node-bluetoothctl.git",
     "dnssd2": "^1.0.0",
     "express": "^4.22.3",
     "mdns-js": "^1.0.3",

@@ -22,7 +22,7 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
@@ -131,14 +131,6 @@ function publicConfig() {
 }
 
 loadConfig();
-
-// Bluetooth support - optional, may not be available on all systems
-let blue = null;
-try {
-  blue = require('bluetoothctl');
-} catch (e) {
-  console.log("Bluetooth support not available (bluetoothctl module not found)");
-}
 
 // =======================
 // 2) Basic server setup
@@ -840,7 +832,6 @@ function applyOutputVolume(uiId) {
 
 let availablePcmOutputs = [];
 let availablePcmInputs = [];
-let availableBluetoothInputs = []; // TODO: Bluetooth input discovery not yet implemented
 let availableAirplayOutputs = [];
 let unifiedOutputs = [];
 
@@ -860,7 +851,7 @@ function scanPcmDevices() {
 // Build clean payloads for clients (strip server internals)
 function buildCleanInputs() {
   const defInputs = [{ name: 'None', id: 'void' }];
-  return defInputs.concat(availablePcmInputs, availableBluetoothInputs)
+  return defInputs.concat(availablePcmInputs)
     .map(i => ({ id: i.id, name: i.name }));
 }
 
@@ -914,9 +905,11 @@ if (!process.env.DISABLE_PCM) {
   unifiedOutputs = buildUnifiedOutputs(availablePcmOutputs, availableAirplayOutputs);
   // Auto-select input on startup: prefer config default, then first available
   if (currentInput === "void" && availablePcmInputs.length > 0) {
-    const configuredInput = config.defaultInputId && availablePcmInputs.some(d => d.id === config.defaultInputId)
-      ? config.defaultInputId
-      : availablePcmInputs[0].id;
+    const { inputId: configuredInput, configuredInputUnavailable } =
+      resolveDefaultInputId(config.defaultInputId, availablePcmInputs);
+    if (configuredInputUnavailable) {
+      console.warn(`Default input ${config.defaultInputId} is not available (Bluetooth input has been removed); using ${configuredInput}`);
+    }
     console.log("Auto-selecting input:", configuredInput);
     cleanupCurrentInput();
     currentInput = configuredInput;
@@ -933,37 +926,6 @@ if (!process.env.DISABLE_PCM) {
   }, 10000);
 } else {
   console.log("PCM device scanning disabled via DISABLE_PCM environment variable");
-}
-
-// =======================
-// 7b) Bluetooth device discovery
-// =======================
-if (blue) {
-  try {
-    blue.Bluetooth();
-    // Give bluetoothctl time to initialize before getting paired devices
-    setTimeout(() => {
-      if (blue.getPairedDevices) {
-        blue.getPairedDevices();
-      }
-    }, 5000);
-
-    blue.on(blue.bluetoothEvents.Device, function (devices) {
-      availableBluetoothInputs = [];
-      for (const device of blue.devices || []) {
-        availableBluetoothInputs.push({
-          name: 'Bluetooth: ' + device.name,
-          id: 'bluealsa:SRV=org.bluealsa,DEV=' + device.mac + ',PROFILE=a2dp',
-          mac: device.mac,
-          connected: device.connected === 'yes'
-        });
-      }
-      updateAllInputs();
-    });
-    console.log("Bluetooth device scanning enabled");
-  } catch (e) {
-    console.error("Error initializing Bluetooth:", e);
-  }
 }
 
 // =======================
@@ -1341,30 +1303,6 @@ io.on('connection', socket => {
         inputStream.pipe(rmsMonitor);
         io.emit('input', { id: currentInput });
         io.emit('status', { message: `Input switched to ${currentInput}` });
-      } else if (devId.includes('bluealsa') && blue) {
-        const btDevice = availableBluetoothInputs.find(d => d.id === devId);
-        if (btDevice && !btDevice.connected) {
-          io.emit('status', { message: `Connecting to Bluetooth device ${btDevice.name}...` });
-          try {
-            blue.connect(btDevice.mac);
-            const switchDevId = devId;
-            setTimeout(() => {
-              if (currentInput !== switchDevId) return;
-              if (blue.info) blue.info(btDevice.mac);
-              setTimeout(() => {
-                startArecordForDevice(switchDevId, false);
-              }, CLEANUP_DELAY);
-            }, 5000);
-            return;
-          } catch (e) {
-            console.error("Error connecting to Bluetooth device:", e);
-            io.emit('serverError', { message: `Failed to connect to Bluetooth: ${e.message}` });
-          }
-        } else {
-          setTimeout(() => {
-            startArecordForDevice(devId, false);
-          }, CLEANUP_DELAY);
-        }
       } else {
         setTimeout(() => {
           startArecordForDevice(devId, false);

@@ -1,25 +1,25 @@
 # /etc/systemd/system/babelpod.service
 [Unit]
 Description=Babelpod audio streaming service
-Wants=network-online.target avahi-daemon.service bluetooth.target
-After=network-online.target avahi-daemon.service bluetooth.target sound.target
+Wants=network-online.target avahi-daemon.service
+After=network-online.target avahi-daemon.service sound.target
 StartLimitBurst=5
 StartLimitIntervalSec=300
 
 [Service]
 Type=simple
 
-# Run as non-root but with audio + Bluetooth access
+# Run as non-root but with audio access
 User=pi
 Group=pi
-SupplementaryGroups=audio bluetooth plugdev
+SupplementaryGroups=audio plugdev
 
 # Ensure the working dir is the repo
 WorkingDirectory=/home/pi/babelpod
 
 # Environment variables
 Environment=NODE_ENV=production
-# Some audio libs rely on XDG_RUNTIME_DIR to talk to BlueZ cleanly
+# Some audio libs rely on XDG_RUNTIME_DIR to find the user audio session
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 # LOG_LEVEL: debug | info | warn | error (default: info)
 # Use debug while tuning autoconnect thresholds; dial back to info for steady state
@@ -48,7 +48,7 @@ LimitMEMLOCK=infinity
 StandardOutput=journal
 StandardError=inherit
 
-# Make sure you don't add hardening features that break ALSA, Bluetooth, or USB device access
+# Make sure you don't add hardening features that break ALSA or USB device access
 # (e.g. ProtectSystem, PrivateDevices, etc.)
 
 [Install]
