@@ -57,7 +57,7 @@ The label alone doesn't prove someone is at the box. The password survives facto
 
 **Refinements made while building it (Dec 21 2026):**
 
-- Until the GPIO button exists, `SIGUSR2` to the server (`systemctl kill -s USR2 babelpod`) opens the pairing window; the button will call the same code.
+- Until the GPIO button exists, `SIGUSR2` to the server (`systemctl kill --kill-whom=main -s USR2 babelpod`; `--kill-who=main` before systemd 252) opens the pairing window. Only the main process: by default `systemctl kill` signals the whole unit, and `arecord` and `aplay` exit on `SIGUSR2`. The button will call the same code.
 - Firmware images stay `authMode` `off` until both the button and the provisioning API's token exist, since without them a `required` box has no way to pair its first client.
 - With `authMode` `off`, `POST /api/pair` is open with no window, so clients can pair before auth is turned on; the rate limit (5 a minute, global, not per address) and the 32-client cap still apply.
 - The client list (`state.clients`, the `clients` event) is sent to every connection in both modes, not only to authenticated ones in `required` mode, so an owner in `off` mode can clear a full list. In `off` mode any session owner may `revokeClient`; the revoked client's connections stay up but are no longer paired, rather than being disconnected. In `required` mode only a paired owner may, and the revoked client's connections are disconnected.

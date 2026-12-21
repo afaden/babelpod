@@ -219,7 +219,9 @@ try {
 }
 
 // The pairing window for POST /api/pair when authMode is 'required'. Until the
-// box's button exists, SIGUSR2 opens it: `systemctl kill -s USR2 babelpod`.
+// box's button exists, SIGUSR2 opens it: `systemctl kill --kill-whom=main -s USR2 babelpod`
+// (systemd before 252: `--kill-who=main`). Without it systemctl signals every process
+// in the unit, and arecord and aplay, which keep the default action, exit.
 // (Node's default for SIGUSR2 is to exit, so the handler is needed either way.)
 const pairingWindow = createPairingWindow();
 process.on('SIGUSR2', () => {

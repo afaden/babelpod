@@ -128,10 +128,13 @@ There's no web UI toggle yet; it ships with the iOS app. Use 3a, or 3b if you ha
 **4. Pairing in `required` mode**
 
 - [ ] 4.1 In B, click **Pair**. Expected: "Pairing…", then "Press the button on your AirSpin". B repeats the request about every 2 s; DevTools → Network shows `POST /api/pair` answered `403`.
-- [ ] 4.2 Within 2 minutes, on the Pi: `sudo systemctl kill -s USR2 babelpod`. Expected: the journal shows `Pairing window open for 2 minutes`, then within about 2 s `Paired client "<B's name>" (<id>)`, `Pairing window closed: a client paired` and `Socket … authenticated as paired client "<B's name>" (<id>)`. B's pairing screen closes and B works. A's list gains B.
+- [ ] 4.2 Within 2 minutes, on the Pi: `sudo systemctl kill --kill-whom=main -s USR2 babelpod`. Expected: the journal shows `Pairing window open for 2 minutes`, then within about 2 s `Paired client "<B's name>" (<id>)`, `Pairing window closed: a client paired` and `Socket … authenticated as paired client "<B's name>" (<id>)`. B's pairing screen closes and B works. A's list gains B.
 - [ ] 4.3 Straight away, with the window just used: `pair "second in same window"`. Expected: `HTTP/1.1 403 Forbidden` with `{"error":"Pairing is closed. Press the button on your AirSpin, then try again."}`. One token per opening.
-- [ ] 4.4 Expiry: `sudo systemctl kill -s USR2 babelpod` (journal: `Pairing window open for 2 minutes`), pair nothing, wait 2 min 10 s, then `pair "after expiry"`. Expected: `403` with the same body.
+- [ ] 4.4 Expiry: `sudo systemctl kill --kill-whom=main -s USR2 babelpod` (journal: `Pairing window open for 2 minutes`), pair nothing, wait 2 min 10 s, then `pair "after expiry"`. Expected: `403` with the same body.
 - [ ] 4.5 If B waits more than 2 minutes in 4.1 without a key press, it stops with "Pairing timed out. Try again." and a **Try Again** button. Optional.
+- [ ] 4.6 **Audio keeps playing.** In A, select an input and at least one output, and play something you can hear (a local ALSA output runs `aplay`; AirPlay outputs run inside Node). On the Pi: `pgrep -a arecord; pgrep -a aplay`, then `sudo systemctl kill --kill-whom=main -s USR2 babelpod` (on systemd before 252, `--kill-who=main`), then `pgrep -a arecord; pgrep -a aplay` again. Expected: the journal shows `Pairing window open for 2 minutes`; both `pgrep` runs list the same processes with the same PIDs; you hear no gap; `journalctl -u babelpod --since "$TEST_START" -o cat | grep -E 'arecord exited|aplay exited|exiting for systemd restart'` prints nothing. Pair nothing; the window closes by itself after 2 minutes.
+
+  Why `--kill-whom=main`: by default `systemctl kill` signals every process in the unit, not only Node. `arecord` and `aplay` keep the default action for `SIGUSR2`, which is to exit. Without the option, `arecord` exits, the server logs `arecord exited … signal: SIGUSR2` and `exiting for systemd restart`, and systemd restarts it, which also closes the pairing window just opened. An `aplay` output stops silently and stays selected. Don't run the old command as part of this script: it adds a `Scheduled restart job` that fails 7.2.
 
 **5. Revoking a client**
 
@@ -147,7 +150,7 @@ Stop the service before editing either file. On shutdown the server writes any p
 - [ ] 6.1 **`authMode` off.** `sudo systemctl stop babelpod`, then the 3b `node -e` command with `off` in place of `required`, then `sudo systemctl start babelpod`. Expected: TXT `auth=off`. B, and any other unpaired browser, connects and works without pairing. A is still paired ("✓ This browser is paired").
 - [ ] 6.2 Back to `required`: stop the service, run the 3b command with `required`, and start it again. Expected: TXT `auth=required`. A works and B gets the pairing screen.
 - [ ] 6.3 **Delete `clients.json`.** `sudo systemctl stop babelpod && rm "$DATA_DIR/clients.json" && sudo systemctl start babelpod`. Expected: `authMode` stays `required`, because deleting the file only removes every client. Both A and B get "This AirSpin requires pairing.", and the 3a command with any old token prints `connect_error: unauthorized`.
-- [ ] 6.4 **Pairing window.** In A, click **Pair**, then on the Pi run `sudo systemctl kill -s USR2 babelpod`. Expected: A pairs as in 4.2 and works, and its list holds only A.
+- [ ] 6.4 **Pairing window.** In A, click **Pair**, then on the Pi run `sudo systemctl kill --kill-whom=main -s USR2 babelpod`. Expected: A pairs as in 4.2 and works, and its list holds only A.
 
 **7. Logs**
 
