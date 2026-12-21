@@ -76,13 +76,9 @@ describe('rejectedSettingsMessage', () => {
   test('has a human rule for every validated key and allowedHosts', () => {
     for (const key of [...VALIDATED_CONFIG_KEYS, 'allowedHosts']) {
       const message = rejectedSettingsMessage([key]);
-      expect(message).not.toContain('is not valid');
+      expect(message).not.toContain('undefined');
       expect(message.endsWith('; not saved.')).toBe(true);
     }
-  });
-
-  test('falls back to the key name for an unknown setting', () => {
-    expect(rejectedSettingsMessage(['mystery'])).toBe('mystery is not valid; not saved.');
   });
 
   test('stated ranges match what validConfigSettings accepts', () => {

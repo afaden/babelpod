@@ -646,6 +646,27 @@ describe('Socket.IO API Contract', () => {
       expect(received.filter((event) => event.eventName === 'config').pop().data.defaultVolume).toBe(62);
     });
 
+    test('a non-owner setConfig is ignored and gets no rejection serverError', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const observer = await connectClient();
+      const observerState = await waitForEvent(observer, 'state');
+      const received = collectEvents(observer, ['serverError', 'config', 'status']);
+      const ownerReceived = collectEvents(client, ['serverError', 'config', 'status']);
+      try {
+        observer.emit('setConfig', { defaultVolume: 999, autoOffNoiseFloorDb: -20 });
+        observer.emit('setConfig', { defaultVolume: 3 });
+        await sleep(300);
+        expect(received).toEqual([]);
+        expect(ownerReceived).toEqual([]);
+        const refreshed = await connectClient();
+        expect((await waitForEvent(refreshed, 'state')).config.defaultVolume).toBe(observerState.config.defaultVolume);
+        refreshed.disconnect();
+      } finally {
+        observer.disconnect();
+      }
+    });
+
     test('a rejected allowedHosts value is reported', async () => {
       client = await connectClient();
       await becomeOwner(client);

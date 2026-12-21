@@ -276,6 +276,26 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 
 **Rejection feedback.** When a payload has one or more rejected keys, the sending socket (only) receives a single `serverError` whose `message` names each rejected setting and its rule, e.g. `Noise floor must be from −90 to −30 dB and at least 3 dB below the silence threshold; not saved.` (several keys: `Not saved: <rule>; <rule>.`). Valid keys in the same payload are still saved and broadcast as usual. The `serverError` is sent even when other keys applied (the usual `status` `Settings saved` still follows), so clients must show it in addition to the success status. If nothing in the payload could be saved, nothing is written and no `status` is sent; only the sender receives a `config` event with the stored values so its controls snap back, and other clients receive nothing.
 
+The rule text for each key (`SETTING_RULE_TEXT` in `lib/configSettings.js`), in the order the keys appear in the payload; the message ends with `; not saved.` for one key, or is `Not saved: ` followed by the rules joined with `; ` and a final `.` for several:
+
+| Key | Rule text |
+| --- | --- |
+| `displayName` | Display name must be at most 64 characters |
+| `defaultInputId` | Default input must be text of at most 256 characters, or empty |
+| `defaultOutputIds` | Default outputs must be a list of at most 64 entries, each at most 256 characters |
+| `defaultVolume` | Default volume must be from 0 to 100 |
+| `autoconnectEnabled` | Autoconnect must be on or off |
+| `autoconnectThreshold` | Autoconnect threshold must be greater than 0 and at most 1 |
+| `autoOffEnabled` | Silence auto-off must be on or off |
+| `autoOffSilenceThresholdDb` | Silence threshold must be from −90 to −20 dB and at least 3 dB above the noise floor |
+| `autoOffNoiseFloorDb` | Noise floor must be from −90 to −30 dB and at least 3 dB below the silence threshold |
+| `autoOffSilenceMinutes` | Silence minutes must be a whole number from 1 to 240 |
+| `autoOffIdleEnabled` | Idle limit must be on or off |
+| `autoOffIdleMinutes` | Idle minutes must be a whole number from 15 to 240 |
+| `allowedHosts` | Allowed hosts must be a list of at most 32 valid host names |
+
+A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `config`, no change.
+
 | Key | Rule |
 | --- | --- |
 | `displayName` | string, at most 64 characters (empty allowed) |

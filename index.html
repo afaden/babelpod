@@ -427,8 +427,9 @@
       <details class="settings">
         <summary>Settings</summary>
         <div class="settings-content">
-          <label>Display Name</label>
-          <input type="text" id="settingsDisplayName" />
+          <label for="settingsDisplayName">Display Name</label>
+          <input type="text" id="settingsDisplayName" maxlength="64" />
+          <p id="settingsDisplayNameHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
 
           <label>Default Input</label>
           <select id="settingsDefaultInput"></select>
@@ -444,6 +445,7 @@
             <input type="range" min="0" max="100" value="50" id="settingsDefaultVolume" style="flex: 1;" />
             <span id="settingsVolumeLabel" style="font-size: 0.85rem; color: #999; min-width: 35px; text-align: right;">50%</span>
           </div>
+          <p id="settingsDefaultVolumeHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
 
           <div style="display: flex; align-items: center; justify-content: space-between; margin: 1rem 0 0.25rem;">
             <label style="margin: 0;">Default Outputs</label>
@@ -461,10 +463,12 @@
               <input type="checkbox" id="settingsAutoOffEnabled" onchange="updateAutoOffDetails()" style="transform: scale(1.1); accent-color: #fe0000;" />
               Turn the turntable off after silence
             </label>
+            <p id="autoOffPairNotice" role="status" style="display: none; font-size: 0.85rem; color: #f44336; margin: 0.35rem 0 0;">Silence auto-off will not fire until the noise floor is at least 3 dB below the threshold. Adjust them under Advanced and save.</p>
             <p id="autoOffDisabledHint" style="font-size: 0.8rem; color: #999; margin: 0.35rem 0 0;">Power stays on until you turn it off.</p>
             <div id="autoOffDetails">
               <label for="settingsAutoOffMinutes">Minutes of silence before turning off</label>
               <input type="number" id="settingsAutoOffMinutes" min="1" max="240" step="1" />
+              <p id="settingsAutoOffMinutesHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
               <label style="display: flex; align-items: center; gap: 0.4rem; margin: 0.75rem 0 0; font-size: 0.85rem; color: #aaa;">
                 <input type="checkbox" id="settingsAutoOffIdleEnabled" onchange="updateAutoOffDetails()" style="transform: scale(1.1); accent-color: #fe0000;" />
                 Also turn off when nothing has played for a while
@@ -472,17 +476,21 @@
               <div id="autoOffIdleDetails">
                 <label for="settingsAutoOffIdleMinutes">Minutes without sound before turning off</label>
                 <input type="number" id="settingsAutoOffIdleMinutes" min="15" max="240" step="1" />
+                <p id="settingsAutoOffIdleMinutesHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
               </div>
               <details style="margin-top: 0.5rem;">
                 <summary style="font-size: 0.85rem;">Advanced</summary>
                 <label for="settingsAutoOffThresholdDb">Silence threshold (dB)</label>
-                <input type="number" id="settingsAutoOffThresholdDb" min="-90" max="0" step="1" />
+                <input type="number" id="settingsAutoOffThresholdDb" min="-90" max="-20" step="1" />
+                <p id="settingsAutoOffThresholdDbHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
                 <label for="settingsAutoOffNoiseFloorDb">Noise floor (dB) — quieter than this means the turntable is already off</label>
-                <input type="number" id="settingsAutoOffNoiseFloorDb" min="-90" max="0" step="1" />
+                <input type="number" id="settingsAutoOffNoiseFloorDb" min="-90" max="-30" step="1" />
+                <p id="settingsAutoOffNoiseFloorDbHint" class="settings-hint" style="display: none; font-size: 0.8rem; color: #ffb74d; margin: 0.25rem 0 0;"></p>
               </details>
             </div>
           </div>
 
+          <p id="settingsError" role="alert" style="color: #f44336; font-size: 0.85rem; margin: 0.75rem 0 0;"></p>
           <button class="save-button" id="saveSettingsButton" onclick="saveSettings()">Save Settings</button>
 
           <label style="margin-top: 1.5rem;">Turntable Power Plug</label>
@@ -896,6 +904,17 @@
       socket.on("status", (d) => { showStatus(d.message); });
       socket.on("serverError", (d) => {
         showError(d.message);
+        // The server rejected the settings just sent: show why beside the form
+        const answersSettingsSave = d.message.startsWith("Not saved") || d.message.endsWith("; not saved.") ||
+          d.message === "Failed to save settings";
+        if (waitingForConfigConfirmation && answersSettingsSave) {
+          waitingForConfigConfirmation = false;
+          if (saveConfirmationTimeout) clearTimeout(saveConfirmationTimeout);
+          document.getElementById("settingsError").textContent = d.message;
+          const saveButton = document.getElementById("saveSettingsButton");
+          saveButton.textContent = "Save Settings";
+          saveButton.disabled = false;
+        }
         // If a plug setup attempt was in flight, surface the failure inline
         if (plugSetupPending) {
           plugSetupPending = false;
@@ -951,6 +970,7 @@
         if (waitingForConfigConfirmation) {
           waitingForConfigConfirmation = false;
           if (saveConfirmationTimeout) clearTimeout(saveConfirmationTimeout);
+          document.getElementById("settingsError").textContent = "";
           const saveButton = document.getElementById("saveSettingsButton");
           saveButton.textContent = "Saved ✓";
           saveButton.disabled = false;
@@ -1150,17 +1170,17 @@
       }
 
       function updateSettingsForm() {
-        document.getElementById("settingsDisplayName").value = currentConfig.displayName || "";
+        showStoredSetting("settingsDisplayName", currentConfig.displayName || "");
         document.getElementById("settingsAutoconnectEnabled").checked = currentConfig.autoconnectEnabled || false;
-        document.getElementById("settingsInputMode").value = (currentConfig.autoconnectThreshold || 0.01) < 0.002 ? "line" : "phono";
-        document.getElementById("settingsDefaultVolume").value = currentConfig.defaultVolume || 50;
+        showStoredSetting("settingsInputMode", (currentConfig.autoconnectThreshold || 0.01) < 0.002 ? "line" : "phono");
+        showStoredSetting("settingsDefaultVolume", currentConfig.defaultVolume ?? 50);
         updateSettingsVolumeProgress();
         document.getElementById("settingsAutoOffEnabled").checked = currentConfig.autoOffEnabled === true;
-        document.getElementById("settingsAutoOffMinutes").value = currentConfig.autoOffSilenceMinutes ?? 20;
-        document.getElementById("settingsAutoOffThresholdDb").value = currentConfig.autoOffSilenceThresholdDb ?? -43;
-        document.getElementById("settingsAutoOffNoiseFloorDb").value = currentConfig.autoOffNoiseFloorDb ?? -62;
+        showStoredSetting("settingsAutoOffMinutes", currentConfig.autoOffSilenceMinutes ?? 20);
+        showStoredSetting("settingsAutoOffThresholdDb", currentConfig.autoOffSilenceThresholdDb ?? -43);
+        showStoredSetting("settingsAutoOffNoiseFloorDb", currentConfig.autoOffNoiseFloorDb ?? -62);
         document.getElementById("settingsAutoOffIdleEnabled").checked = currentConfig.autoOffIdleEnabled === true;
-        document.getElementById("settingsAutoOffIdleMinutes").value = currentConfig.autoOffIdleMinutes ?? 30;
+        showStoredSetting("settingsAutoOffIdleMinutes", currentConfig.autoOffIdleMinutes ?? 30);
         updateAutoOffDetails();
 
         // Populate default input select
@@ -1223,7 +1243,126 @@
       settingsVolumeRange.addEventListener("input", updateSettingsVolumeProgress);
       updateSettingsVolumeProgress();
 
+      // Same rules as the server's setConfig (API.md "setConfig field rules"),
+      // checked before sending so a bad value never reaches it. Ranges come from
+      // the inputs' own min/max.
+      const MINIMUM_DEAD_BAND_DB = 3;
+
+      // Shown to people with a real minus sign, as the server's messages do
+      const formatSettingsNumber = (number) => String(number).replace("-", "\u2212");
+
+      // Puts a stored value in its field exactly as stored (an out-of-range one
+      // too) and remembers what the field then shows, so a save can tell what
+      // the user changed. A stored value outside the field's range gets a hint.
+      function showStoredSetting(elementId, storedValue) {
+        const input = document.getElementById(elementId);
+        input.value = storedValue;
+        input.dataset.shownValue = input.value;
+        const hint = document.getElementById(`${elementId}Hint`);
+        if (!hint) return;
+        let message = "";
+        if (input.type === "number" || input.type === "range") {
+          const minimum = Number(input.min);
+          const maximum = Number(input.max);
+          if (Number.isFinite(Number(storedValue)) && (Number(storedValue) < minimum || Number(storedValue) > maximum)) {
+            message = `Stored value ${formatSettingsNumber(storedValue)} is outside ${formatSettingsNumber(minimum)}\u2013${formatSettingsNumber(maximum)}; it stays until you change it`;
+          }
+        } else if (input.maxLength > 0 && String(storedValue).length > input.maxLength) {
+          message = `Stored name has ${String(storedValue).length} characters, more than ${input.maxLength}; it stays until you change it`;
+        }
+        hint.textContent = message;
+        hint.style.display = message ? "" : "none";
+      }
+
+      const settingWasChanged = (elementId) => {
+        const input = document.getElementById(elementId);
+        return input.value !== input.dataset.shownValue;
+      };
+
+      // The validated number for a field the user changed, or undefined when it
+      // is untouched or empty (an untouched stored value is never checked or sent).
+      function readChangedNumber(elementId, name, problems) {
+        const input = document.getElementById(elementId);
+        if (input.value === "" || !settingWasChanged(elementId)) return undefined;
+        const number = Math.round(Number(input.value));
+        const minimum = Number(input.min);
+        const maximum = Number(input.max);
+        if (!Number.isFinite(number) || number < minimum || number > maximum) {
+          problems.push({ elementId, message: `${name} must be from ${formatSettingsNumber(minimum)} to ${formatSettingsNumber(maximum)}.` });
+          return undefined;
+        }
+        return number;
+      }
+
+      function showSettingsProblems(problems) {
+        const errorElement = document.getElementById("settingsError");
+        document.querySelectorAll(".settings-content [aria-invalid]").forEach((element) => {
+          element.removeAttribute("aria-invalid");
+          element.removeAttribute("aria-describedby");
+        });
+        errorElement.textContent = problems.map((problem) => problem.message).join(" ");
+        for (const problem of problems) {
+          const input = document.getElementById(problem.elementId);
+          input.setAttribute("aria-invalid", "true");
+          input.setAttribute("aria-describedby", "settingsError");
+          const collapsed = input.closest("details:not([open])");
+          if (collapsed) collapsed.open = true;
+        }
+        if (problems.length > 0) document.getElementById(problems[0].elementId).focus();
+      }
+
+      // The auto-off settings the user changed, validated. Fields in switched-off
+      // sections are skipped, and so is anything left as stored.
+      function changedAutoOffSettings(problems) {
+        const enabled = document.getElementById("settingsAutoOffEnabled").checked;
+        const idleEnabled = document.getElementById("settingsAutoOffIdleEnabled").checked;
+        const settings = { autoOffEnabled: enabled, autoOffIdleEnabled: idleEnabled };
+        if (!enabled) return settings;
+        const fields = [
+          ["autoOffSilenceMinutes", "settingsAutoOffMinutes", "Silence minutes"],
+          ...(idleEnabled ? [["autoOffIdleMinutes", "settingsAutoOffIdleMinutes", "Idle minutes"]] : [])
+        ];
+        for (const [key, elementId, name] of fields) {
+          const value = readChangedNumber(elementId, name, problems);
+          if (value !== undefined) settings[key] = value;
+        }
+        const thresholdDb = readChangedNumber("settingsAutoOffThresholdDb", "Silence threshold", problems);
+        const noiseFloorDb = readChangedNumber("settingsAutoOffNoiseFloorDb", "Noise floor", problems);
+        // The pair goes to the server only when the user changed one of them,
+        // the other taken as stored, so an untouched out-of-rule stored pair
+        // never blocks other saves
+        if (thresholdDb !== undefined || noiseFloorDb !== undefined) {
+          const pairThresholdDb = thresholdDb ?? currentConfig.autoOffSilenceThresholdDb ?? -43;
+          const pairNoiseFloorDb = noiseFloorDb ?? currentConfig.autoOffNoiseFloorDb ?? -62;
+          settings.autoOffSilenceThresholdDb = pairThresholdDb;
+          settings.autoOffNoiseFloorDb = pairNoiseFloorDb;
+          if (problems.length === 0 && pairNoiseFloorDb > pairThresholdDb - MINIMUM_DEAD_BAND_DB) {
+            problems.push({
+              elementId: "settingsAutoOffNoiseFloorDb",
+              message: `Noise floor must be at least ${MINIMUM_DEAD_BAND_DB} dB below the silence threshold.`
+            });
+          }
+        }
+        return settings;
+      }
+
       function saveSettings() {
+        const problems = [];
+        const settings = {};
+        const displayNameInput = document.getElementById("settingsDisplayName");
+        if (settingWasChanged("settingsDisplayName")) {
+          if (displayNameInput.value.length > displayNameInput.maxLength) {
+            problems.push({ elementId: "settingsDisplayName", message: "Display name must be at most 64 characters." });
+          } else {
+            settings.displayName = displayNameInput.value;
+          }
+        }
+        const defaultVolume = readChangedNumber("settingsDefaultVolume", "Default volume", problems);
+        if (defaultVolume !== undefined) settings.defaultVolume = defaultVolume;
+        const autoOffSettings = turntablePower ? changedAutoOffSettings(problems) : null;
+        showSettingsProblems(problems);
+        if (problems.length > 0) return;
+
         const defaultOutputCheckboxes = document.getElementById("settingsDefaultOutputs").querySelectorAll("input[type=checkbox]");
         const selectedDefaultOutputs = [];
         defaultOutputCheckboxes.forEach((cb) => {
@@ -1259,35 +1398,29 @@
           }
         }, 5000);
 
-        const settings = {
-          displayName: document.getElementById("settingsDisplayName").value,
+        Object.assign(settings, {
           defaultInputId: document.getElementById("settingsDefaultInput").value,
           defaultOutputIds: selectedDefaultOutputs,
-          defaultVolume: Number(document.getElementById("settingsDefaultVolume").value),
           defaultOutputVolumes: defaultOutputVolumes,
-          autoconnectEnabled: document.getElementById("settingsAutoconnectEnabled").checked,
-          autoconnectThreshold: autoconnectThreshold
-        };
-        // Same ranges AirSpin enforces (the server stores these as given)
-        if (turntablePower) {
-          settings.autoOffEnabled = document.getElementById("settingsAutoOffEnabled").checked;
-          settings.autoOffSilenceMinutes = clampedInteger("settingsAutoOffMinutes", 1, 240, currentConfig.autoOffSilenceMinutes ?? 20);
-          settings.autoOffIdleEnabled = document.getElementById("settingsAutoOffIdleEnabled").checked;
-          settings.autoOffIdleMinutes = clampedInteger("settingsAutoOffIdleMinutes", 15, 240, currentConfig.autoOffIdleMinutes ?? 30);
-          settings.autoOffSilenceThresholdDb = clampedInteger("settingsAutoOffThresholdDb", -90, 0, currentConfig.autoOffSilenceThresholdDb ?? -43);
-          settings.autoOffNoiseFloorDb = clampedInteger("settingsAutoOffNoiseFloorDb", -90, 0, currentConfig.autoOffNoiseFloorDb ?? -62);
-        }
+          autoconnectEnabled: document.getElementById("settingsAutoconnectEnabled").checked
+        });
+        // Only when the user changed the mode, so a stored custom threshold stays
+        if (settingWasChanged("settingsInputMode")) settings.autoconnectThreshold = autoconnectThreshold;
+        if (autoOffSettings) Object.assign(settings, autoOffSettings);
         socket.emit("setConfig", settings);
       }
 
-      function clampedInteger(elementId, minimum, maximum, fallback) {
-        const raw = document.getElementById(elementId).value;
-        const number = Math.round(Number(raw));
-        if (raw === "" || !Number.isFinite(number)) return fallback;
-        return Math.min(maximum, Math.max(minimum, number));
+      // Only while auto-off is on, since the rule matters only then
+      function updatePairNotice() {
+        const storedPairIsBroken = currentConfig.autoOffNoiseFloorDb !== undefined &&
+          currentConfig.autoOffSilenceThresholdDb !== undefined &&
+          currentConfig.autoOffNoiseFloorDb > currentConfig.autoOffSilenceThresholdDb - MINIMUM_DEAD_BAND_DB;
+        const enabled = document.getElementById("settingsAutoOffEnabled").checked;
+        document.getElementById("autoOffPairNotice").style.display = storedPairIsBroken && enabled ? "" : "none";
       }
 
       function updateAutoOffDetails() {
+        updatePairNotice();
         const enabled = document.getElementById("settingsAutoOffEnabled").checked;
         document.getElementById("autoOffDetails").style.display = enabled ? "" : "none";
         document.getElementById("autoOffDisabledHint").style.display = enabled ? "none" : "";
