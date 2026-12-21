@@ -24,7 +24,10 @@ const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
+const { writeFileAtomically } = require('./lib/atomicWrite');
+const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
+const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
@@ -45,7 +48,21 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // =======================
 // 1b) Instance configuration
 // =======================
-const CONFIG_PATH = path.join(__dirname, 'babelpod.config.json');
+// BABELPOD_DATA_DIR holds the config file and Matter credentials (default: the app directory)
+// Unset: the app directory, exactly as before.
+let DATA_DIR = __dirname;
+if (process.env.BABELPOD_DATA_DIR) {
+  try {
+    DATA_DIR = prepareDataDirectory(process.env.BABELPOD_DATA_DIR);
+    log.info(`Data directory: ${DATA_DIR}`);
+    migrateLegacyData(__dirname, DATA_DIR, log);
+    removeStaleTemporaryFiles(DATA_DIR, log);
+  } catch (error) {
+    console.error(`Fatal: ${error.message}`);
+    process.exit(1);
+  }
+}
+const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
@@ -85,10 +102,30 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 
+// Never run on defaults over a config file we could not read or set aside:
+// the next save would replace it.
+function exitBecauseConfigIsUnusable(message) {
+  console.error(`Fatal: ${message}`);
+  process.exit(1);
+}
+
+function quarantineCorruptConfig() {
+  const corruptPath = `${CONFIG_PATH}.corrupt`;
+  try {
+    fs.renameSync(CONFIG_PATH, corruptPath);
+    console.error(`Corrupt config file moved to ${corruptPath}`);
+  } catch (error) {
+    exitBecauseConfigIsUnusable(`corrupt config file ${CONFIG_PATH} could not be moved to ${corruptPath}: ${error.message}`);
+  }
+}
+
 function loadConfig() {
   try {
     const data = fs.readFileSync(CONFIG_PATH, 'utf8');
     const parsed = JSON.parse(data);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('config file is not a JSON object');
+    }
     // Only keep known fields; drop legacy keys
     const clean = {};
     for (const key of Object.keys(DEFAULT_CONFIG)) {
@@ -100,8 +137,12 @@ function loadConfig() {
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
+    } else if (error instanceof SyntaxError) {
+      console.error("Error parsing config file, using defaults:", error.message);
+      // Keep the unreadable file (one copy) so the next save can't destroy it
+      quarantineCorruptConfig();
     } else {
-      console.error("Error reading config file, using defaults:", error.message);
+      exitBecauseConfigIsUnusable(`cannot read config file ${CONFIG_PATH}: ${error.message}`);
     }
     config = { ...DEFAULT_CONFIG };
   }
@@ -113,14 +154,19 @@ function saveConfig(partial) {
   for (const key of Object.keys(DEFAULT_CONFIG)) {
     if (key in partial) clean[key] = partial[key];
   }
-  config = { ...config, ...clean };
+  const updatedConfig = { ...config, ...clean };
+  let saved = false;
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2), console);
+    // Only adopt the new values once they are on disk
+    config = updatedConfig;
+    saved = true;
     console.log("Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
   io.emit('config', publicConfig());
+  return saved;
 }
 
 // Config as broadcast to clients — omits the Matter pairing code, which is a
@@ -566,7 +612,8 @@ async function applyTurntablePower(on) {
 // Build (lazily) the plug controller and wire its hardware-state change events.
 function createPlugController() {
   const controller = new MatterPlugController({
-    storagePath: path.join(__dirname, '.matter-storage'),
+    storagePath: path.join(DATA_DIR, '.matter-storage'),
+    logLevel: process.env.LOG_LEVEL,
     log
   });
   controller.on('change', ({ on, reachable }) => {
@@ -579,21 +626,23 @@ function createPlugController() {
 
 // Commission a new plug at runtime from a pairing code (in-app setup). Owner is
 // gated by the caller. Persists only the "configured" flag, never the code.
+const plugSetupState = { controller: null, pairedButNotSaved: false };
+
 async function commissionTurntablePlug(pairingCode) {
   if (plugIsConfigured()) throw new Error('A turntable plug is already configured');
-  if (!plugController) plugController = createPlugController();
+  plugSetupState.controller = plugController;
   try {
-    await plugController.commission(pairingCode);
-    saveConfig({ turntablePlugEnabled: true });
-    log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
-    updateAutoOffArming();
-    broadcastTurntablePower();
-  } catch (e) {
-    // Tear down the half-open controller so the setup UI stays available
-    try { await plugController.stop(); } catch (_) { /* best effort */ }
-    plugController = null;
-    throw e;
+    await commissionPlugAndSave(plugSetupState, {
+      createController: createPlugController,
+      pairingCode,
+      saveFlag: () => saveConfig({ turntablePlugEnabled: true })
+    });
+  } finally {
+    plugController = plugSetupState.controller;
   }
+  log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
+  updateAutoOffArming();
+  broadcastTurntablePower();
 }
 
 // On boot, connect to an already-commissioned plug (credentials persist in
@@ -1428,7 +1477,10 @@ io.on('connection', socket => {
       }
     }
 
-    saveConfig(filtered);
+    if (!saveConfig(filtered)) {
+      io.emit('serverError', { message: 'Failed to save settings' });
+      return;
+    }
     updateAutoOffArming();
 
     if (config.displayName !== oldDisplayName) {

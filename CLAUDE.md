@@ -18,7 +18,7 @@ The server runs on a **Raspberry Pi Zero 2 W** (ARM64, 512MB RAM, Debian/Trixie)
 - **Run single test:** `npx jest --testPathPattern='unit' -t 'test name pattern'`
 - **Watch tests:** `npm run test:watch`
 - **Syntax check:** `node -c index.js`
-- **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning)
+- **Environment variables:** `BABEL_PORT=3000` (default), `DISABLE_PCM=1` (skip ALSA scanning), `BABELPOD_DATA_DIR=/path` (where `babelpod.config.json` and `.matter-storage` live; default: the app directory), `LOG_LEVEL=debug|info|warn|error` (default `info`; also sets the matter.js log level)
 
 ## Deployment
 
